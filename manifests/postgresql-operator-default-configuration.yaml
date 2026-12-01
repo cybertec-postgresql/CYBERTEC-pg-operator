@@ -39,8 +39,8 @@ configuration:
     major_version_upgrade_mode: "off"
     # major_version_upgrade_team_allow_list:
     # - acid
-    minimal_major_version: "13"
-    target_major_version: "18"
+    minimal_major_version: "14"
+    target_major_version: "19"
   kubernetes:
     # additional_pod_capabilities:
     # - "SYS_NICE"

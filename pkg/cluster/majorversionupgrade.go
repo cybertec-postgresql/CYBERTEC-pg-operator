@@ -18,12 +18,12 @@ import (
 
 // VersionMap Map of version numbers
 var VersionMap = map[string]int{
-	"13": 130000,
 	"14": 140000,
 	"15": 150000,
 	"16": 160000,
 	"17": 170000,
 	"18": 180000,
+	"19": 190000,
 }
 
 const (

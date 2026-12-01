@@ -548,12 +548,12 @@ spec:
                   version:
                     type: string
                     enum:
-                      - "13"
                       - "14"
                       - "15"
                       - "16"
                       - "17"
                       - "18"
+                      - "19"
                   parameters:
                     type: object
                     additionalProperties:

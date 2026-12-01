@@ -38,7 +38,7 @@ configGeneral:
   # etcd connection string for Patroni. Empty uses K8s-native DCS.
   etcd_host: ""
   # Database pod docker image
-  docker_image: containers.cybertec.at/cybertec-pg-container/postgres:rocky9-18.6-3
+  docker_image: containers.cybertec.at/cybertec-pg-container/postgres:rocky9-19.0-1
 
   # key name for annotation to ignore globally configured instance limits
   # ignore_instance_limits_annotation_key: ""
@@ -89,9 +89,9 @@ configMajorVersionUpgrade:
   # - acid
 
   # minimal Postgres major version that will not automatically be upgraded
-  minimal_major_version: "13"
+  minimal_major_version: "14"
   # target Postgres major version when upgrading clusters automatically
-  target_major_version: "18"
+  target_major_version: "19"
 
 configKubernetes:
   # list of additional capabilities for postgres container

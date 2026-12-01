@@ -84,12 +84,12 @@ spec:
                   "limit_iops": 16000,
                   "limit_throughput": 1000,
                   "postgresql_versions": [
+                    "19",
                     "18",
                     "17",
                     "16",
                     "15",
-                    "14",
-                    "13"
+                    "14"
                   ]
                 }
             {{- if .Values.extraEnvs }}

@@ -819,9 +819,6 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 								Type: "string",
 								Enum: []apiextv1.JSON{
 									{
-										Raw: []byte(`"13"`),
-									},
-									{
 										Raw: []byte(`"14"`),
 									},
 									{
@@ -835,6 +832,9 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 									},
 									{
 										Raw: []byte(`"18"`),
+									},
+									{
+										Raw: []byte(`"19"`),
 									},
 								},
 							},

@@ -12,11 +12,11 @@
 #  my-annotation: value
 
 cluster:
-  dockerImage: containers.cybertec.at/cybertec-pg-container/postgres:rocky9-18.6-3
+  dockerImage: containers.cybertec.at/cybertec-pg-container/postgres:rocky9-19.0-1
   numberOfInstances: 2
 
   postgresql:
-    version: "18"
+    version: "19"
     #parameters:
     #  work_mem: "40MB"
 
@@ -102,12 +102,12 @@ cluster:
     maximum_lag_on_failover: 33554432
 
   #monitor:
-  #  image: "containers.cybertec.at/cybertec-pg-container/exporter:rocky9-18.6-2"
+  #  image: "containers.cybertec.at/cybertec-pg-container/exporter:rocky9-19.0-1"
 
 
   #backup:
   #  pgbackrest:
-  #    image: "containers.cybertec.at/cybertec-pg-container/pgbackrest:rocky9-18.6-2"
+  #    image: "containers.cybertec.at/cybertec-pg-container/pgbackrest:rocky9-19.0-1"
   #    configuration:
   #      secret: "xyz"
   #      protection:
@@ -193,7 +193,7 @@ cluster:
   #  cluster: name-of-cluster-to-clone
 
   #connectionPooler:
-  #  dockerImage: containers.cybertec.at/cybertec-pg-container/pgbouncer:rocky9-1.26.1-3
+  #  dockerImage: containers.cybertec.at/cybertec-pg-container/pgbouncer:rocky9-1.26.1-4
   #  numberOfInstances: 2
   #  mode: transaction # session/transaction mode pooling
   #  schema: "pooler"

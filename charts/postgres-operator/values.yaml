@@ -15,6 +15,9 @@ podLabels: {}
 
 configTarget: "OperatorConfigurationCRD"
 
+# Name of an existing Secret in the operator namespace with a PEM bundle in ca.crt.
+postgresTLSCASecretName: ""
+
 # JSON logging format
 enableJsonLogging: false
 

@@ -52,6 +52,18 @@ Create chart name and version as used by the chart label.
 {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- define "postgres-operator.tlsCAFile" -}}
+/etc/postgres-operator/tls/ca.crt
+{{- end -}}
+
+{{- define "postgres-operator.configGeneral" -}}
+{{- $config := .Values.configGeneral -}}
+{{- if .Values.postgresTLSCASecretName -}}
+{{- $config = merge (dict "postgres_tls_ca_file" (include "postgres-operator.tlsCAFile" .)) $config -}}
+{{- end -}}
+{{- toYaml $config -}}
+{{- end -}}
+
 {{/*
 Flatten nested config options when ConfigMap is used as ConfigTarget
 */}}

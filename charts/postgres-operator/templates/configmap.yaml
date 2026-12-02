@@ -14,7 +14,7 @@ data:
   pod_priority_class_name: {{ .Values.podPriorityClassName }}
   {{- end }}
   pod_service_account_name: {{ include "postgres-pod.serviceAccountName" . }}
-{{- include "flattenValuesForConfigMap" .Values.configGeneral | indent 2 }}
+{{- include "flattenValuesForConfigMap" (include "postgres-operator.configGeneral" . | fromYaml) | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configUsers | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configMajorVersionUpgrade | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configKubernetes | indent 2 }}

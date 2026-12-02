@@ -276,7 +276,11 @@ func (c *Cluster) initUsers() error {
 }
 
 // Create creates the new kubernetes objects associated with the cluster.
-func (c *Cluster) Create() (err error) {
+func (c *Cluster) Create() error {
+	return c.create(c.addMonitoringPermissions)
+}
+
+func (c *Cluster) create(addMonitoringPermissions func() error) (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -449,8 +453,8 @@ func (c *Cluster) Create() (err error) {
 	c.createConnectionPooler(c.installLookupFunction)
 
 	if c.Spec.Monitoring != nil {
-		if err = c.addMonitoringPermissions(); err != nil {
-			return fmt.Errorf("could not add monitoring permissions: %w", err)
+		if err := addMonitoringPermissions(); err != nil {
+			c.logger.Warningf("could not add monitoring permissions: %v", err)
 		}
 	}
 

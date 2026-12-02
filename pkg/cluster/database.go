@@ -235,19 +235,24 @@ func (c *Cluster) connectionIsClosed() bool {
 	return c.pgDb == nil
 }
 
-func (c *Cluster) closeDbConn() (err error) {
-	c.setProcessName("closing database connection")
-	if c.pgDb != nil {
-		c.logger.Debug("closing database connection")
-		if err = c.pgDb.Close(); err != nil {
-			c.logger.Errorf("could not close database connection: %v", err)
-		}
-		c.pgDb = nil
-
-		return err
+func (c *Cluster) closeDbConn() error {
+	if err := c.closeDbConnWithError(); err != nil {
+		c.logger.Errorf("could not close database connection: %v", err)
 	}
-	c.logger.Warning("attempted to close an empty db connection object")
 	return nil
+}
+
+func (c *Cluster) closeDbConnWithError() error {
+	c.setProcessName("closing database connection")
+	if c.pgDb == nil {
+		c.logger.Warning("attempted to close an empty db connection object")
+		return nil
+	}
+
+	c.logger.Debug("closing database connection")
+	err := c.pgDb.Close()
+	c.pgDb = nil
+	return err
 }
 
 func (c *Cluster) readPgUsersFromDatabase(userNames []string) (users spec.PgUserMap, err error) {
@@ -816,7 +821,7 @@ func (c *Cluster) addMonitoringPermissions() (err error) {
 			return
 		}
 
-		if closeErr := c.closeDbConn(); closeErr != nil {
+		if closeErr := c.closeDbConnWithError(); closeErr != nil {
 			err = errors.Join(err, fmt.Errorf("could not close monitoring database connection: %w", closeErr))
 		}
 	}()

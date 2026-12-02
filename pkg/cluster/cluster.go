@@ -406,7 +406,9 @@ func (c *Cluster) Create() (err error) {
 
 	// create database objects unless we are running without pods or disabled
 	// that feature explicitly
-	if !(c.databaseAccessDisabled() || c.getNumberOfInstances(&c.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress()) {
+	reconcileDatabaseObjects := c.shouldReconcileDatabaseObjects()
+	skipSQLWrites := reconcileDatabaseObjects && !c.sqlWritesAllowed()
+	if reconcileDatabaseObjects && !skipSQLWrites {
 		c.logger.Infof("Create roles")
 		if err = c.createRoles(); err != nil {
 			return fmt.Errorf("could not create users: %v", err)
@@ -446,10 +448,14 @@ func (c *Cluster) Create() (err error) {
 	//
 	// Do not consider connection pooler as a strict requirement, and if
 	// something fails, report warning
-	c.createConnectionPooler(c.installLookupFunction)
+	if _, err := c.createConnectionPooler(!skipSQLWrites, c.installLookupFunction); err != nil {
+		c.logger.Warningf("could not create connection pooler: %v", err)
+	}
 
-	if c.Spec.Monitoring != nil {
-		c.addMonitoringPermissions()
+	if c.Spec.Monitoring != nil && !skipSQLWrites {
+		if err := c.addMonitoringPermissions(); err != nil {
+			c.logger.Warningf("could not add monitoring permissions: %v", err)
+		}
 	}
 
 	// remember slots to detect deletion from manifest
@@ -1220,7 +1226,9 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	}
 
 	// Roles and Databases
-	if !leaderNotReady && !userInitFailed && !(c.databaseAccessDisabled() || c.getNumberOfInstances(&c.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress()) {
+	reconcileDatabaseObjects := !leaderNotReady && !userInitFailed && c.shouldReconcileDatabaseObjects()
+	skipSQLWrites := reconcileDatabaseObjects && !c.sqlWritesAllowed()
+	if reconcileDatabaseObjects && !skipSQLWrites {
 		c.logger.Debugf("syncing roles")
 		if err := c.syncRoles(); err != nil {
 			c.logger.Errorf("could not sync roles: %v", err)
@@ -1248,13 +1256,13 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	// need to process. In the future we may want to do this more careful and
 	// check which databases we need to process, but even repeating the whole
 	// installation process should be good enough.
-	if _, err := c.syncConnectionPooler(oldSpec, newSpec, c.installLookupFunction); err != nil {
+	if _, err := c.syncConnectionPooler(oldSpec, newSpec, !skipSQLWrites, c.installLookupFunction); err != nil {
 		c.logger.Errorf("could not sync connection pooler: %v", err)
 		updateFailed = true
 	}
 
 	// Check if we need to call addMonitoringPermissions-func
-	if c.Spec.Monitoring != nil {
+	if c.Spec.Monitoring != nil && !skipSQLWrites {
 		if err := c.addMonitoringPermissions(); err != nil {
 			c.logger.Errorf("could not add monitoring permissions: %v", err)
 			updateFailed = true

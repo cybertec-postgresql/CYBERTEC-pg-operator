@@ -155,12 +155,12 @@ func (c *Cluster) connectionPoolerLabels(addExtraLabels bool, role PostgresRole,
 // have connectionpooler name in the cp object to have it immutable name
 // add these cp related functions to a new cp file
 // opConfig, cluster, and database name
-func (c *Cluster) createConnectionPooler(LookupFunction InstallFunction) (SyncReason, error) {
+func (c *Cluster) createConnectionPooler(allowLookupWrites bool, LookupFunction InstallFunction) (SyncReason, error) {
 	var reason SyncReason
 	c.setProcessName("creating connection pooler")
 
 	//this is essentially sync with nil as oldSpec
-	if reason, err := c.syncConnectionPooler(&cpov1.Postgresql{}, &c.Postgresql, LookupFunction); err != nil {
+	if reason, err := c.syncConnectionPooler(&cpov1.Postgresql{}, &c.Postgresql, allowLookupWrites, LookupFunction); err != nil {
 		return reason, err
 	}
 	return reason, nil
@@ -900,7 +900,7 @@ func logPoolerEssentials(log *logrus.Entry, oldSpec, newSpec *cpov1.Postgresql) 
 	log.Debugf("syncing connection pooler (master, replica) from (%v, %v) to (%v, %v)", v[0], v[1], v[2], v[3])
 }
 
-func (c *Cluster) syncConnectionPooler(oldSpec, newSpec *cpov1.Postgresql, LookupFunction InstallFunction) (SyncReason, error) {
+func (c *Cluster) syncConnectionPooler(oldSpec, newSpec *cpov1.Postgresql, allowLookupWrites bool, LookupFunction InstallFunction) (SyncReason, error) {
 
 	var reason SyncReason
 	var err error
@@ -941,9 +941,8 @@ func (c *Cluster) syncConnectionPooler(oldSpec, newSpec *cpov1.Postgresql, Looku
 			// the resources are remembered, but the deployment was manually deleted
 			// in between
 
-			// in this case also do not forget to install lookup function
-			// skip installation in standby clusters, since they are read-only
-			if !c.ConnectionPooler[role].LookupFunction && c.Spec.StandbyCluster == nil {
+			// Leave skipped installations pending so they can run after promotion.
+			if allowLookupWrites && !c.ConnectionPooler[role].LookupFunction && c.Spec.StandbyCluster == nil {
 				connectionPooler := c.Spec.ConnectionPooler
 				specSchema := ""
 				specUser := ""
@@ -961,10 +960,12 @@ func (c *Cluster) syncConnectionPooler(oldSpec, newSpec *cpov1.Postgresql, Looku
 					specUser,
 					c.OpConfig.ConnectionPooler.User)
 
-				if err = LookupFunction(schema, user); err != nil {
+				installed, err := LookupFunction(schema, user)
+				if err != nil {
 					return NoSync, err
 				}
-				c.ConnectionPooler[role].LookupFunction = true
+				c.ConnectionPooler[role].LookupFunction = installed
+				allowLookupWrites = installed
 			}
 
 			if reason, err = c.syncConnectionPoolerWorker(oldSpec, newSpec, role); err != nil {

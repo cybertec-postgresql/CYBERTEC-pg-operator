@@ -699,15 +699,14 @@ func (c *Cluster) execCreateOrAlterPublication(pubName, tableList, statement, do
 
 // Creates a connection pool credentials lookup function in every database to
 // perform remote authentication.
-func (c *Cluster) installLookupFunction(poolerSchema, poolerUser string) error {
+func (c *Cluster) installLookupFunction(poolerSchema, poolerUser string) (bool, error) {
 	var stmtBytes bytes.Buffer
 
 	c.logger.Info("Installing lookup function")
 
-	// Open a new connection if not yet done. This connection will be used only
-	// to get the list of databases, not for the actuall installation.
+	// Use this connection to list the databases before opening each target database.
 	if err := c.initDbConn(); err != nil {
-		return fmt.Errorf("could not init database connection")
+		return false, fmt.Errorf("could not init database connection")
 	}
 	defer func() {
 		if c.connectionIsClosed() {
@@ -726,7 +725,7 @@ func (c *Cluster) installLookupFunction(poolerSchema, poolerUser string) error {
 	currentDatabases, err := c.getDatabases()
 	if err != nil {
 		msg := "could not get databases to install pooler lookup function: %v"
-		return fmt.Errorf(msg, err)
+		return false, fmt.Errorf(msg, err)
 	}
 
 	// We've got the list of target databases, now close this connection to
@@ -743,9 +742,10 @@ func (c *Cluster) installLookupFunction(poolerSchema, poolerUser string) error {
 
 	if err := templater.Execute(&stmtBytes, params); err != nil {
 		msg := "could not prepare sql statement %+v: %v"
-		return fmt.Errorf(msg, params, err)
+		return false, fmt.Errorf(msg, params, err)
 	}
 
+	allInstalled := true
 	for dbname := range currentDatabases {
 
 		if dbname == "template0" || dbname == "template1" {
@@ -754,59 +754,41 @@ func (c *Cluster) installLookupFunction(poolerSchema, poolerUser string) error {
 
 		c.logger.Infof("install pooler lookup function into database '%s'", dbname)
 
-		// golang sql will do retries couple of times if pq driver reports
-		// connections issues (driver.ErrBadConn), but since our query is
-		// idempotent, we can retry in a view of other errors (e.g. due to
-		// failover a db is temporary in a read-only mode or so) to make sure
-		// it was applied.
-		execErr := retryutil.Retry(
-			constants.PostgresConnectTimeout,
-			constants.PostgresConnectRetryTimeout,
-			func() (bool, error) {
-
-				// At this moment we are not connected to any database
-				if err := c.initDbConnWithName(dbname); err != nil {
-					msg := "could not init database connection to %s"
-					return false, fmt.Errorf(msg, dbname)
-				}
-				defer func() {
-					if err := c.closeDbConn(); err != nil {
-						msg := "could not close database connection: %v"
-						c.logger.Errorf(msg, err)
-					}
-				}()
-
-				if _, err = c.pgDb.Exec(stmtBytes.String()); err != nil {
-					msg := fmt.Errorf("could not execute sql statement %s: %v",
-						stmtBytes.String(), err)
-					return false, msg
-				}
-
-				return true, nil
-			})
+		if err := c.initDbConnWithName(dbname); err != nil {
+			c.logger.Errorf("could not connect to %s to install the pooler lookup function: %v", dbname, err)
+			failedDatabases = append(failedDatabases, dbname)
+			continue
+		}
+		installed, execErr := c.execOnPrimary(c.pgDb, stmtBytes.String(), "pooler lookup function installation")
+		if err := c.closeDbConn(); err != nil {
+			c.logger.Errorf("could not close database connection: %v", err)
+		}
 
 		if execErr != nil {
-			c.logger.Errorf("could not execute after retries %s: %v",
-				stmtBytes.String(), err)
+			c.logger.Errorf("could not install pooler lookup function in %s: %v", dbname, execErr)
 			// process other databases
 			failedDatabases = append(failedDatabases, dbname)
 			continue
+		}
+		if !installed {
+			allInstalled = false
+			break
 		}
 		c.logger.Infof("pooler lookup function installed into %s", dbname)
 	}
 
 	if len(failedDatabases) > 0 {
-		return fmt.Errorf("could not install pooler lookup function in every specified databases")
+		return false, fmt.Errorf("could not install pooler lookup function in every specified database")
 	}
 
-	return nil
+	return allInstalled, nil
 }
 
-// Creates the needes structure and grant needed permissions for the Monitoring
+// Creates the needed structure and grants the required monitoring permissions.
 func (c *Cluster) addMonitoringPermissions() error {
 	c.logger.Info("setting up CPO monitoring")
 
-	// Open a new connection to the postgres db tp setup monitoring struc and permissions
+	// Open a new connection to the postgres database to set up monitoring objects and permissions.
 	if err := c.initDbConnWithName("postgres"); err != nil {
 		return fmt.Errorf("could not init database connection")
 	}
@@ -819,9 +801,10 @@ func (c *Cluster) addMonitoringPermissions() error {
 			c.logger.Errorf("could not close database connection: %v", err)
 		}
 	}()
-	_, err := c.pgDb.Exec(cpoMonitoring)
+
+	_, err := c.execOnPrimary(c.pgDb, cpoMonitoring, "CPO monitoring setup")
 	if err != nil {
-		return fmt.Errorf("CPO monitoring could not be setup: %v", err)
+		return fmt.Errorf("could not set up CPO monitoring: %w", err)
 	}
 	return nil
 }

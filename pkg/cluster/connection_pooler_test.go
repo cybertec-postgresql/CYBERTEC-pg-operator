@@ -14,6 +14,7 @@ import (
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/constants"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/k8sutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
@@ -34,8 +35,8 @@ func newFakeK8sPoolerTestClient() (k8sutil.KubernetesClient, *fake.Clientset) {
 	}, clientSet
 }
 
-func mockInstallLookupFunction(schema string, user string) error {
-	return nil
+func mockInstallLookupFunction(schema string, user string) (bool, error) {
+	return true, nil
 }
 
 func boolToPointer(value bool) *bool {
@@ -329,27 +330,37 @@ func TestConnectionPoolerCreateDeletion(t *testing.T) {
 	_, err = cluster.createStatefulSet()
 	assert.NoError(t, err)
 
-	reason, err := cluster.createConnectionPooler(mockInstallLookupFunction)
-
-	if err != nil {
-		t.Errorf("%s: Cannot create connection pooler, %s, %+v",
-			testName, err, reason)
+	installAttempts := 0
+	install := func(schema, user string) (bool, error) {
+		installAttempts++
+		return true, nil
 	}
+	_, err = cluster.createConnectionPooler(false, install)
+	require.NoError(t, err)
 	for _, role := range [2]PostgresRole{Master, Replica} {
-		poolerLabels := cluster.labelsSet(false)
-		poolerLabels["application"] = "db-connection-pooler"
-		poolerLabels["connection-pooler"] = cluster.connectionPoolerName(role)
-
-		if cluster.ConnectionPooler[role] != nil {
-			if cluster.ConnectionPooler[role].Deployment == nil && util.MapContains(cluster.ConnectionPooler[role].Deployment.Labels, poolerLabels) {
-				t.Errorf("%s: Connection pooler deployment is empty for role %s", testName, role)
-			}
-
-			if cluster.ConnectionPooler[role].Service == nil && util.MapContains(cluster.ConnectionPooler[role].Service.Labels, poolerLabels) {
-				t.Errorf("%s: Connection pooler service is empty for role %s", testName, role)
-			}
-		}
+		pooler := cluster.ConnectionPooler[role]
+		require.NotNil(t, pooler)
+		require.NotNil(t, pooler.Deployment)
+		require.NotNil(t, pooler.Service)
+		require.False(t, pooler.LookupFunction)
 	}
+	require.Zero(t, installAttempts)
+
+	// A fresh role check can still skip the write after the pass-level check.
+	_, err = cluster.syncConnectionPooler(&pg, &pg, true, func(schema, user string) (bool, error) {
+		installAttempts++
+		return false, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, installAttempts)
+	require.False(t, cluster.ConnectionPooler[Master].LookupFunction)
+	require.False(t, cluster.ConnectionPooler[Replica].LookupFunction)
+
+	_, err = cluster.syncConnectionPooler(&pg, &pg, true, install)
+	require.NoError(t, err)
+	require.Equal(t, 3, installAttempts)
+	require.True(t, cluster.ConnectionPooler[Master].LookupFunction)
+	require.True(t, cluster.ConnectionPooler[Replica].LookupFunction)
 
 	oldSpec := &cpov1.Postgresql{
 		Spec: cpov1.PostgresSpec{
@@ -365,7 +376,7 @@ func TestConnectionPoolerCreateDeletion(t *testing.T) {
 	}
 
 	// Delete connection pooler via sync
-	_, err = cluster.syncConnectionPooler(oldSpec, newSpec, mockInstallLookupFunction)
+	_, err = cluster.syncConnectionPooler(oldSpec, newSpec, true, mockInstallLookupFunction)
 	if err != nil {
 		t.Errorf("%s: Cannot sync connection pooler, %s", testName, err)
 	}
@@ -437,7 +448,7 @@ func TestConnectionPoolerSync(t *testing.T) {
 	_, err = cluster.createStatefulSet()
 	assert.NoError(t, err)
 
-	reason, err := cluster.createConnectionPooler(mockInstallLookupFunction)
+	reason, err := cluster.createConnectionPooler(true, mockInstallLookupFunction)
 
 	if err != nil {
 		t.Errorf("%s: Cannot create connection pooler, %s, %+v",
@@ -657,7 +668,7 @@ func TestConnectionPoolerSync(t *testing.T) {
 		t.Logf("running test for %s [%s]", testName, tt.subTest)
 
 		reason, err := tt.cluster.syncConnectionPooler(tt.oldSpec,
-			tt.newSpec, mockInstallLookupFunction)
+			tt.newSpec, true, mockInstallLookupFunction)
 
 		if err := tt.check(tt.cluster, err, reason); err != nil {
 			t.Errorf("%s [%s]: Could not synchronize, %+v",

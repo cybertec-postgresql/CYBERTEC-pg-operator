@@ -292,19 +292,15 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	}
 
 	// Check if Cluster has an Leader
-	needDBAccess := !(c.databaseAccessDisabled() || c.getNumberOfInstances(&newSpec.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress())
 	leaderNotReady := false
 	if err := c.waitForLeader(60 * time.Second); err != nil {
 		c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
 		leaderNotReady = true
 	}
 	// create database objects unless we are running without pods or disabled that feature explicitly
-	if needDBAccess && !leaderNotReady {
-		if needDBAccess, err = c.sqlWritesAllowed(); err != nil {
-			return fmt.Errorf("could not verify SQL role: %w", err)
-		}
-	}
-	if needDBAccess && !leaderNotReady {
+	reconcileDatabaseObjects := !leaderNotReady && c.shouldReconcileDatabaseObjects()
+	skipSQLWrites := reconcileDatabaseObjects && !c.sqlWritesAllowed()
+	if reconcileDatabaseObjects && !skipSQLWrites {
 
 		c.logger.Debug("syncing roles")
 		if err = c.syncRoles(); err != nil {
@@ -322,23 +318,8 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 		}
 	}
 
-	// if !(c.databaseAccessDisabled() || c.getNumberOfInstances(&newSpec.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress()) {
-	// 	c.logger.Debug("syncing roles")
-	// 	if err = c.syncRoles(); err != nil {
-	// 		c.logger.Errorf("could not sync roles: %v", err)
-	// 	}
-	// 	c.logger.Debug("syncing databases")
-	// 	if err = c.syncDatabases(); err != nil {
-	// 		c.logger.Errorf("could not sync databases: %v", err)
-	// 	}
-	// 	c.logger.Debug("syncing prepared databases with schemas")
-	// 	if err = c.syncPreparedDatabases(); err != nil {
-	// 		c.logger.Errorf("could not sync prepared database: %v", err)
-	// 	}
-	// }
-
 	// sync connection pooler
-	if _, err = c.syncConnectionPooler(&oldSpec, newSpec, c.installLookupFunction); err != nil {
+	if _, err = c.syncConnectionPooler(&oldSpec, newSpec, !skipSQLWrites, c.installLookupFunction); err != nil {
 		// return fmt.Errorf("could not sync connection pooler: %v", err)
 		err = fmt.Errorf("could not sync connection pooler: %v", err)
 		syncErrors = append(syncErrors, err)

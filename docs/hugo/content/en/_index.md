@@ -20,7 +20,9 @@ The following features characterise our operator:
 - Major upgrade with minimum interruption time
 - Reduction of downtime thanks to redundancy, pod anti-affinity, auto-failover and self-healing
 
-CPO is tested on the following platforms: 
+CPO 0.9.4 requires Kubernetes 1.31 or newer.
+
+CPO 0.9.3 was tested on the following platforms:
 - Kubernetes: 1.21 - 1.34
 - Openshift: 4.8 - 4.20
 - Rancher

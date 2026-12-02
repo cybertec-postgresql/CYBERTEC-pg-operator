@@ -13,7 +13,7 @@ This feature significantly improves high availability and redundancy by managing
 In order to set up the multisite PostgreSQL operator you will need the following:
 
 - Two or more Kubernetes or OpenShift clusters (also possible with bare metal or VMs)
-  - Kubernetes version 1.25+, OpenShift version 4.12+.
+  - For CPO 0.9.4, use Kubernetes 1.31 or newer, or an OpenShift release based on a supported Kubernetes version.
   - Support for defining LoadBalancer services with external IP addresses that are accessible from the other cluster(s).
   - Persistent volumes with must be available (only ReadWriteOnce capability is needed).
 - A separate VM or Kubernetes/OpenShift cluster to provide quorum (if using less then three Kubernetes or OpenShift clusters).

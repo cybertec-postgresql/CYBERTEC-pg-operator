@@ -85,6 +85,21 @@ These parameters are grouped directly under  the `spec` key in the manifest.
   requires a custom Spilo image. Note the FSGroup of a Pod cannot be changed
   without recreating a new Pod. Optional.
 
+* **spiloSupplementalGroupsPolicy**
+  sets the supplementary group policy for the PostgreSQL StatefulSet and
+  the pgBackRest repository host. Logical backup and pgBackRest Jobs use
+  the Kubernetes default. `Strict` uses the groups defined by the Pod
+  security context. `Merge` includes groups from the container image.
+  Omit the field to use the Kubernetes default.
+
+  Changing or removing this field updates the StatefulSet Pod template and
+  rolls the Pods. Kubernetes 1.31 and 1.32 require the
+  `SupplementalGroupsPolicy` feature gate. It is enabled by default from 1.33
+  and generally available from 1.35. The container runtime must also
+  support this field. Before choosing `Strict`, check that
+  `.status.features.supplementalGroupsPolicy` is true on the target nodes.
+  See the [Kubernetes security context documentation](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#configure-fine-grained-supplementalgroups-control-for-a-pod).
+
 * **enableMasterLoadBalancer**
   boolean flag to override the operator defaults (set by the
   `enable_master_load_balancer` parameter) to define whether to enable the load

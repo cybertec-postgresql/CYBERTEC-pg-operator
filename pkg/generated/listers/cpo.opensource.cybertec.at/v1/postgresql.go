@@ -26,8 +26,8 @@ package v1
 
 import (
 	v1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/listers"
 	"k8s.io/client-go/tools/cache"
 )
 
@@ -44,25 +44,17 @@ type PostgresqlLister interface {
 
 // postgresqlLister implements the PostgresqlLister interface.
 type postgresqlLister struct {
-	indexer cache.Indexer
+	listers.ResourceIndexer[*v1.Postgresql]
 }
 
 // NewPostgresqlLister returns a new PostgresqlLister.
 func NewPostgresqlLister(indexer cache.Indexer) PostgresqlLister {
-	return &postgresqlLister{indexer: indexer}
-}
-
-// List lists all Postgresqls in the indexer.
-func (s *postgresqlLister) List(selector labels.Selector) (ret []*v1.Postgresql, err error) {
-	err = cache.ListAll(s.indexer, selector, func(m interface{}) {
-		ret = append(ret, m.(*v1.Postgresql))
-	})
-	return ret, err
+	return &postgresqlLister{listers.New[*v1.Postgresql](indexer, v1.Resource("postgresql"))}
 }
 
 // Postgresqls returns an object that can list and get Postgresqls.
 func (s *postgresqlLister) Postgresqls(namespace string) PostgresqlNamespaceLister {
-	return postgresqlNamespaceLister{indexer: s.indexer, namespace: namespace}
+	return postgresqlNamespaceLister{listers.NewNamespaced[*v1.Postgresql](s.ResourceIndexer, namespace)}
 }
 
 // PostgresqlNamespaceLister helps list and get Postgresqls.
@@ -80,26 +72,5 @@ type PostgresqlNamespaceLister interface {
 // postgresqlNamespaceLister implements the PostgresqlNamespaceLister
 // interface.
 type postgresqlNamespaceLister struct {
-	indexer   cache.Indexer
-	namespace string
-}
-
-// List lists all Postgresqls in the indexer for a given namespace.
-func (s postgresqlNamespaceLister) List(selector labels.Selector) (ret []*v1.Postgresql, err error) {
-	err = cache.ListAllByNamespace(s.indexer, s.namespace, selector, func(m interface{}) {
-		ret = append(ret, m.(*v1.Postgresql))
-	})
-	return ret, err
-}
-
-// Get retrieves the Postgresql from the indexer for a given namespace and name.
-func (s postgresqlNamespaceLister) Get(name string) (*v1.Postgresql, error) {
-	obj, exists, err := s.indexer.GetByKey(s.namespace + "/" + name)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return nil, errors.NewNotFound(v1.Resource("postgresql"), name)
-	}
-	return obj.(*v1.Postgresql), nil
+	listers.ResourceIndexer[*v1.Postgresql]
 }

@@ -681,6 +681,12 @@ spec:
                 type: integer
               spiloFSGroup:
                 type: integer
+              spiloSupplementalGroupsPolicy:
+                description: "Supplementary group policy for PostgreSQL and pgBackRest repository host Pods. Logical backup and pgBackRest Jobs use the Kubernetes default."
+                type: string
+                enum:
+                  - "Merge"
+                  - "Strict"
               seccompProfile:
                 type: object
                 description: "The seccomp options to use by the containers in this pod."

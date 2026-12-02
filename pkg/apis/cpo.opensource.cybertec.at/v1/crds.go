@@ -981,6 +981,14 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 					"spiloFSGroup": {
 						Type: "integer",
 					},
+					"spiloSupplementalGroupsPolicy": {
+						Description: "Supplementary group policy for PostgreSQL and pgBackRest repository host Pods. Logical backup and pgBackRest Jobs use the Kubernetes default.",
+						Type:        "string",
+						Enum: []apiextv1.JSON{
+							{Raw: []byte(`"Merge"`)},
+							{Raw: []byte(`"Strict"`)},
+						},
+					},
 					"seccompProfile": {
 						Description: "The seccomp options to use by the containers in this pod.",
 						Type:        "object",

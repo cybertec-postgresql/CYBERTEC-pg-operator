@@ -47,22 +47,24 @@ var postgresteamsKind = v1.SchemeGroupVersion.WithKind("PostgresTeam")
 
 // Get takes name of the postgresTeam, and returns the corresponding postgresTeam object, and an error if there is any.
 func (c *FakePostgresTeams) Get(ctx context.Context, name string, options metav1.GetOptions) (result *v1.PostgresTeam, err error) {
+	emptyResult := &v1.PostgresTeam{}
 	obj, err := c.Fake.
-		Invokes(testing.NewGetAction(postgresteamsResource, c.ns, name), &v1.PostgresTeam{})
+		Invokes(testing.NewGetActionWithOptions(postgresteamsResource, c.ns, name, options), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 	return obj.(*v1.PostgresTeam), err
 }
 
 // List takes label and field selectors, and returns the list of PostgresTeams that match those selectors.
 func (c *FakePostgresTeams) List(ctx context.Context, opts metav1.ListOptions) (result *v1.PostgresTeamList, err error) {
+	emptyResult := &v1.PostgresTeamList{}
 	obj, err := c.Fake.
-		Invokes(testing.NewListAction(postgresteamsResource, postgresteamsKind, c.ns, opts), &v1.PostgresTeamList{})
+		Invokes(testing.NewListActionWithOptions(postgresteamsResource, postgresteamsKind, c.ns, opts), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 
 	label, _, _ := testing.ExtractFromListOptions(opts)
@@ -81,28 +83,30 @@ func (c *FakePostgresTeams) List(ctx context.Context, opts metav1.ListOptions) (
 // Watch returns a watch.Interface that watches the requested postgresTeams.
 func (c *FakePostgresTeams) Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
 	return c.Fake.
-		InvokesWatch(testing.NewWatchAction(postgresteamsResource, c.ns, opts))
+		InvokesWatch(testing.NewWatchActionWithOptions(postgresteamsResource, c.ns, opts))
 
 }
 
 // Create takes the representation of a postgresTeam and creates it.  Returns the server's representation of the postgresTeam, and an error, if there is any.
 func (c *FakePostgresTeams) Create(ctx context.Context, postgresTeam *v1.PostgresTeam, opts metav1.CreateOptions) (result *v1.PostgresTeam, err error) {
+	emptyResult := &v1.PostgresTeam{}
 	obj, err := c.Fake.
-		Invokes(testing.NewCreateAction(postgresteamsResource, c.ns, postgresTeam), &v1.PostgresTeam{})
+		Invokes(testing.NewCreateActionWithOptions(postgresteamsResource, c.ns, postgresTeam, opts), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 	return obj.(*v1.PostgresTeam), err
 }
 
 // Update takes the representation of a postgresTeam and updates it. Returns the server's representation of the postgresTeam, and an error, if there is any.
 func (c *FakePostgresTeams) Update(ctx context.Context, postgresTeam *v1.PostgresTeam, opts metav1.UpdateOptions) (result *v1.PostgresTeam, err error) {
+	emptyResult := &v1.PostgresTeam{}
 	obj, err := c.Fake.
-		Invokes(testing.NewUpdateAction(postgresteamsResource, c.ns, postgresTeam), &v1.PostgresTeam{})
+		Invokes(testing.NewUpdateActionWithOptions(postgresteamsResource, c.ns, postgresTeam, opts), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 	return obj.(*v1.PostgresTeam), err
 }
@@ -117,7 +121,7 @@ func (c *FakePostgresTeams) Delete(ctx context.Context, name string, opts metav1
 
 // DeleteCollection deletes a collection of objects.
 func (c *FakePostgresTeams) DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error {
-	action := testing.NewDeleteCollectionAction(postgresteamsResource, c.ns, listOpts)
+	action := testing.NewDeleteCollectionActionWithOptions(postgresteamsResource, c.ns, opts, listOpts)
 
 	_, err := c.Fake.Invokes(action, &v1.PostgresTeamList{})
 	return err
@@ -125,11 +129,12 @@ func (c *FakePostgresTeams) DeleteCollection(ctx context.Context, opts metav1.De
 
 // Patch applies the patch and returns the patched postgresTeam.
 func (c *FakePostgresTeams) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *v1.PostgresTeam, err error) {
+	emptyResult := &v1.PostgresTeam{}
 	obj, err := c.Fake.
-		Invokes(testing.NewPatchSubresourceAction(postgresteamsResource, c.ns, name, pt, data, subresources...), &v1.PostgresTeam{})
+		Invokes(testing.NewPatchSubresourceActionWithOptions(postgresteamsResource, c.ns, name, pt, data, opts, subresources...), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 	return obj.(*v1.PostgresTeam), err
 }

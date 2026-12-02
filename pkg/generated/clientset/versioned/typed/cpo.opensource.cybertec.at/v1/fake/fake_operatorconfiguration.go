@@ -44,11 +44,12 @@ var operatorconfigurationsKind = v1.SchemeGroupVersion.WithKind("OperatorConfigu
 
 // Get takes name of the operatorConfiguration, and returns the corresponding operatorConfiguration object, and an error if there is any.
 func (c *FakeOperatorConfigurations) Get(ctx context.Context, name string, options metav1.GetOptions) (result *v1.OperatorConfiguration, err error) {
+	emptyResult := &v1.OperatorConfiguration{}
 	obj, err := c.Fake.
-		Invokes(testing.NewGetAction(operatorconfigurationsResource, c.ns, name), &v1.OperatorConfiguration{})
+		Invokes(testing.NewGetActionWithOptions(operatorconfigurationsResource, c.ns, name, options), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 	return obj.(*v1.OperatorConfiguration), err
 }

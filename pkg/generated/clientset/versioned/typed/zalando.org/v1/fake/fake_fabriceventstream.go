@@ -47,22 +47,24 @@ var fabriceventstreamsKind = v1.SchemeGroupVersion.WithKind("FabricEventStream")
 
 // Get takes name of the fabricEventStream, and returns the corresponding fabricEventStream object, and an error if there is any.
 func (c *FakeFabricEventStreams) Get(ctx context.Context, name string, options metav1.GetOptions) (result *v1.FabricEventStream, err error) {
+	emptyResult := &v1.FabricEventStream{}
 	obj, err := c.Fake.
-		Invokes(testing.NewGetAction(fabriceventstreamsResource, c.ns, name), &v1.FabricEventStream{})
+		Invokes(testing.NewGetActionWithOptions(fabriceventstreamsResource, c.ns, name, options), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 	return obj.(*v1.FabricEventStream), err
 }
 
 // List takes label and field selectors, and returns the list of FabricEventStreams that match those selectors.
 func (c *FakeFabricEventStreams) List(ctx context.Context, opts metav1.ListOptions) (result *v1.FabricEventStreamList, err error) {
+	emptyResult := &v1.FabricEventStreamList{}
 	obj, err := c.Fake.
-		Invokes(testing.NewListAction(fabriceventstreamsResource, fabriceventstreamsKind, c.ns, opts), &v1.FabricEventStreamList{})
+		Invokes(testing.NewListActionWithOptions(fabriceventstreamsResource, fabriceventstreamsKind, c.ns, opts), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 
 	label, _, _ := testing.ExtractFromListOptions(opts)
@@ -81,28 +83,30 @@ func (c *FakeFabricEventStreams) List(ctx context.Context, opts metav1.ListOptio
 // Watch returns a watch.Interface that watches the requested fabricEventStreams.
 func (c *FakeFabricEventStreams) Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
 	return c.Fake.
-		InvokesWatch(testing.NewWatchAction(fabriceventstreamsResource, c.ns, opts))
+		InvokesWatch(testing.NewWatchActionWithOptions(fabriceventstreamsResource, c.ns, opts))
 
 }
 
 // Create takes the representation of a fabricEventStream and creates it.  Returns the server's representation of the fabricEventStream, and an error, if there is any.
 func (c *FakeFabricEventStreams) Create(ctx context.Context, fabricEventStream *v1.FabricEventStream, opts metav1.CreateOptions) (result *v1.FabricEventStream, err error) {
+	emptyResult := &v1.FabricEventStream{}
 	obj, err := c.Fake.
-		Invokes(testing.NewCreateAction(fabriceventstreamsResource, c.ns, fabricEventStream), &v1.FabricEventStream{})
+		Invokes(testing.NewCreateActionWithOptions(fabriceventstreamsResource, c.ns, fabricEventStream, opts), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 	return obj.(*v1.FabricEventStream), err
 }
 
 // Update takes the representation of a fabricEventStream and updates it. Returns the server's representation of the fabricEventStream, and an error, if there is any.
 func (c *FakeFabricEventStreams) Update(ctx context.Context, fabricEventStream *v1.FabricEventStream, opts metav1.UpdateOptions) (result *v1.FabricEventStream, err error) {
+	emptyResult := &v1.FabricEventStream{}
 	obj, err := c.Fake.
-		Invokes(testing.NewUpdateAction(fabriceventstreamsResource, c.ns, fabricEventStream), &v1.FabricEventStream{})
+		Invokes(testing.NewUpdateActionWithOptions(fabriceventstreamsResource, c.ns, fabricEventStream, opts), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 	return obj.(*v1.FabricEventStream), err
 }
@@ -117,7 +121,7 @@ func (c *FakeFabricEventStreams) Delete(ctx context.Context, name string, opts m
 
 // DeleteCollection deletes a collection of objects.
 func (c *FakeFabricEventStreams) DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error {
-	action := testing.NewDeleteCollectionAction(fabriceventstreamsResource, c.ns, listOpts)
+	action := testing.NewDeleteCollectionActionWithOptions(fabriceventstreamsResource, c.ns, opts, listOpts)
 
 	_, err := c.Fake.Invokes(action, &v1.FabricEventStreamList{})
 	return err
@@ -125,11 +129,12 @@ func (c *FakeFabricEventStreams) DeleteCollection(ctx context.Context, opts meta
 
 // Patch applies the patch and returns the patched fabricEventStream.
 func (c *FakeFabricEventStreams) Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *v1.FabricEventStream, err error) {
+	emptyResult := &v1.FabricEventStream{}
 	obj, err := c.Fake.
-		Invokes(testing.NewPatchSubresourceAction(fabriceventstreamsResource, c.ns, name, pt, data, subresources...), &v1.FabricEventStream{})
+		Invokes(testing.NewPatchSubresourceActionWithOptions(fabriceventstreamsResource, c.ns, name, pt, data, opts, subresources...), emptyResult)
 
 	if obj == nil {
-		return nil, err
+		return emptyResult, err
 	}
 	return obj.(*v1.FabricEventStream), err
 }

@@ -43,6 +43,9 @@ type PostgresSpec struct {
 	SpiloRunAsGroup *int64 `json:"spiloRunAsGroup,omitempty"`
 	SpiloFSGroup    *int64 `json:"spiloFSGroup,omitempty"`
 
+	// Applies to PostgreSQL and pgBackRest repository host Pods. Backup Jobs use the Kubernetes default.
+	SpiloSupplementalGroupsPolicy *v1.SupplementalGroupsPolicy `json:"spiloSupplementalGroupsPolicy,omitempty"`
+
 	// securityContext
 	SeccompProfile *v1.SeccompProfile `json:"seccompProfile,omitempty"`
 

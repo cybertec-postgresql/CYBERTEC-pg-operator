@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
@@ -36,7 +37,10 @@ func TestSupplementalGroupsPolicyGeneration(t *testing.T) {
 			if (err != nil) != test.invalid {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if err != nil {
+			if test.invalid {
+				if !strings.Contains(err.Error(), "Unknown") {
+					t.Fatalf("expected the Go validation to reject the unknown policy, got %v", err)
+				}
 				return
 			}
 
@@ -53,6 +57,83 @@ func TestSupplementalGroupsPolicyGeneration(t *testing.T) {
 				t.Fatal("identical input generated a different StatefulSet")
 			}
 		})
+	}
+}
+
+func TestSupplementalGroupsPolicyTriggersStatefulSetRollout(t *testing.T) {
+	cluster := supplementalGroupsTestCluster()
+	merge := supplementalGroupsPolicy(v1.SupplementalGroupsPolicyMerge)
+	strict := supplementalGroupsPolicy(v1.SupplementalGroupsPolicyStrict)
+	for _, tt := range []struct {
+		name        string
+		before      *v1.SupplementalGroupsPolicy
+		after       *v1.SupplementalGroupsPolicy
+		wantRollout bool
+	}{
+		{name: "change", before: merge, after: strict, wantRollout: true},
+		{name: "remove", before: strict, wantRollout: true},
+		{name: "unchanged", before: strict, after: strict},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := supplementalGroupsTestSpec(tt.before)
+			after := supplementalGroupsTestSpec(tt.after)
+			current, err := cluster.generateStatefulSet(&before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			desired, err := cluster.generateStatefulSet(&after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := desired.Spec.Template.Spec.SecurityContext.SupplementalGroupsPolicy; !reflect.DeepEqual(got, tt.after) {
+				t.Fatalf("desired Pod template has policy %v, want %v", got, tt.after)
+			}
+			result := cluster.compareStatefulSetWith(current, desired)
+			if result.rollingUpdate != tt.wantRollout || result.match == tt.wantRollout {
+				t.Fatalf("unexpected StatefulSet comparison: %+v", result)
+			}
+		})
+	}
+}
+
+func TestSupplementalGroupsPolicyLeavesBackupJobTemplatesUntouched(t *testing.T) {
+	cluster := supplementalGroupsTestCluster()
+	baseline := supplementalGroupsTestSpec(nil)
+	baseline.Backup = &cpov1.Backup{
+		Pgbackrest: &cpov1.Pgbackrest{
+			Image: "pgbackrest:test",
+			Repos: []cpov1.Repo{{Name: "repo1", Storage: "pvc", Volume: cpov1.Volume{Size: "1G"}}},
+		},
+	}
+	generate := func(spec cpov1.PostgresSpec) [2]v1.PodTemplateSpec {
+		t.Helper()
+		cluster.Spec = spec
+		logical, err := cluster.generateLogicalBackupJob()
+		if err != nil {
+			t.Fatal(err)
+		}
+		backup := spec.Backup.Pgbackrest
+		physical, err := cluster.generatePgbackrestJob(&spec, backup, &backup.Repos[0], "full", "0 0 * * *")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return [2]v1.PodTemplateSpec{
+			logical.Spec.JobTemplate.Spec.Template,
+			physical.Spec.JobTemplate.Spec.Template,
+		}
+	}
+
+	want := generate(baseline)
+	baseline.SpiloSupplementalGroupsPolicy = supplementalGroupsPolicy(v1.SupplementalGroupsPolicyStrict)
+	got := generate(baseline)
+	for i, name := range []string{"logical backup", "pgBackRest"} {
+		securityContext := got[i].Spec.SecurityContext
+		if securityContext != nil && securityContext.SupplementalGroupsPolicy != nil {
+			t.Errorf("%s Job inherited the database policy", name)
+		}
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("%s Job template changed", name)
+		}
 	}
 }
 
@@ -148,8 +229,12 @@ func supplementalGroupsTestCluster() *Cluster {
 			PodManagementPolicy: "ordered_ready",
 			ProtectedRoles:      []string{"admin"},
 			Resources: config.Resources{
-				MinInstances: -1,
-				MaxInstances: -1,
+				MinInstances:         -1,
+				MaxInstances:         -1,
+				DefaultCPURequest:    "100m",
+				DefaultCPULimit:      "100m",
+				DefaultMemoryRequest: "100Mi",
+				DefaultMemoryLimit:   "100Mi",
 			},
 			Auth: config.Auth{
 				SuperUsername:       superUserName,

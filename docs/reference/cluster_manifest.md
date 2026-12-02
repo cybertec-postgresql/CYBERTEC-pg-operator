@@ -86,14 +86,19 @@ These parameters are grouped directly under  the `spec` key in the manifest.
   without recreating a new Pod. Optional.
 
 * **spiloSupplementalGroupsPolicy**
-  controls whether supplementary groups from the container image are merged into
-  the process credentials. `Strict` limits supplementary groups to those defined
-  by the Pod security context; `Merge` preserves the Kubernetes default behavior.
-  Omission leaves the field unset. This requires Kubernetes 1.31 or newer and a
-  compatible container runtime. The feature is beta and enabled by default from
-  Kubernetes 1.33, and GA from Kubernetes 1.35. On supported clusters, verify
-  `node.status.features.supplementalGroupsPolicy` before selecting `Strict`.
-  Optional.
+  sets the supplementary group policy for the PostgreSQL StatefulSet and
+  the pgBackRest repository host. Logical backup and pgBackRest Jobs use
+  the Kubernetes default. `Strict` uses the groups defined by the Pod
+  security context. `Merge` includes groups from the container image.
+  Omit the field to use the Kubernetes default.
+
+  Changing or removing this field updates the StatefulSet Pod template and
+  rolls the Pods. Kubernetes 1.31 and 1.32 require the
+  `SupplementalGroupsPolicy` feature gate. It is enabled by default from 1.33
+  and generally available from 1.35. The container runtime must also
+  support this field. Before choosing `Strict`, check that
+  `.status.features.supplementalGroupsPolicy` is true on the target nodes.
+  See the [Kubernetes security context documentation](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#configure-fine-grained-supplementalgroups-control-for-a-pod).
 
 * **enableMasterLoadBalancer**
   boolean flag to override the operator defaults (set by the

@@ -982,7 +982,7 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 						Type: "integer",
 					},
 					"spiloSupplementalGroupsPolicy": {
-						Description: "Controls whether supplementary groups from the container image are merged into the process credentials.",
+						Description: "Supplementary group policy for PostgreSQL and pgBackRest repository host Pods. Logical backup and pgBackRest Jobs use the Kubernetes default.",
 						Type:        "string",
 						Enum: []apiextv1.JSON{
 							{Raw: []byte(`"Merge"`)},

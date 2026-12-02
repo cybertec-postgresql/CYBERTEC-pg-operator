@@ -54,7 +54,7 @@ weight: 331
 | ServiceAnnotations             | map     | false     | A map of key value pairs that gets attached as annotations to each Service created for the database. |
 | [sidecars](#sidecars)          | array   | false     | Enables the definition of custom sidecars |
 | spiloFSGroup                   | int     | false    |  the Persistent Volumes for the Spilo pods in the StatefulSet will be owned and writable by the group ID specified. This will override the spilo_fsgroup operator parameter |
-| spiloSupplementalGroupsPolicy | string  | false     | Controls supplementary group handling for database and pgBackRest repository Pods. Accepted values are `Merge` and `Strict`. Requires Kubernetes 1.31 or newer and a compatible container runtime. |
+| spiloSupplementalGroupsPolicy | string  | false     | Sets the [supplementary group policy](#supplementary-group-policy) for the PostgreSQL StatefulSet and pgBackRest repository host. Supported values are `Merge` and `Strict`. |
 | spiloRunAsGroup                | int     | false     | sets the group ID which should be used in the container to run the process. |
 | spiloRunAsUser                 | int     | false     | Sets the user ID which should be used in the container to run the process. This must be set to run the container without root. |
 | [standby](#standby)            | map     | false     | Enables the creation of a standby cluster at the time of the creation of a new cluster |
@@ -70,6 +70,26 @@ key, operator, value, effect and tolerationSeconds |
 | usersWithInPlaceSecretRotation | list    | false     | list of users to enable in-place password rotation in K8s secrets. The rotation interval can only be configured globally. |
 | [volume](#volume)              | map     | true      | define the properties of the persistent storage that stores Postgres data |
 
+
+{{< back >}}
+
+---
+
+#### Supplementary group policy
+
+`spiloSupplementalGroupsPolicy` applies to the PostgreSQL StatefulSet and
+the pgBackRest repository host. Logical backup and pgBackRest Jobs use
+the Kubernetes default. `Strict` uses the groups defined by the Pod security
+context. `Merge` includes groups from the container image. Omit the field to
+use the Kubernetes default.
+
+Changing or removing the policy updates the StatefulSet Pod template and
+rolls the Pods. Enable the `SupplementalGroupsPolicy` feature gate on
+Kubernetes 1.31 and 1.32. The gate is enabled by default from 1.33, and the
+feature is generally available from 1.35. The container runtime must also
+support this field. Before choosing `Strict`, check that
+`.status.features.supplementalGroupsPolicy` is true on the target nodes.
+See the [Kubernetes security context documentation](https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#configure-fine-grained-supplementalgroups-control-for-a-pod).
 
 {{< back >}}
 

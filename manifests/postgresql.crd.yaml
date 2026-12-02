@@ -646,7 +646,7 @@ spec:
               spiloFSGroup:
                 type: integer
               spiloSupplementalGroupsPolicy:
-                description: "Controls whether supplementary groups from the container image are merged into the process credentials."
+                description: "Supplementary group policy for PostgreSQL and pgBackRest repository host Pods. Logical backup and pgBackRest Jobs use the Kubernetes default."
                 type: string
                 enum:
                   - "Merge"

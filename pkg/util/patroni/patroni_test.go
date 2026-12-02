@@ -71,7 +71,7 @@ func TestApiURL(t *testing.T) {
 		},
 	}
 	for _, test := range testTable {
-		resp, err := apiURL(newMockPod(test.podIP))
+		resp, err := (&Patroni{}).apiURL(newMockPod(test.podIP))
 		if resp != test.expectedResponse {
 			t.Errorf("expected response %v does not match the actual %v", test.expectedResponse, resp)
 		}

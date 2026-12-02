@@ -41,6 +41,7 @@ weight: 332
 | enable_spilo_wal_path_compat                      | boolean       | `false`   |                    |
 | enable_team_id_clustername_prefix                 | boolean       | false     |                    |
 | etcd_host                                         | string        |           | Only required if the Kubernetes-native approach is not used. |
+| postgres_tls_ca_file                              | string        |           | Path to the operator's shared PEM CA bundle. Enables verified PostgreSQL connections and HTTPS for Patroni Pods that declare a REST API certificate. The certificates must include the DNS SAN `<cluster>.<namespace>.svc.<domain>`. |
 | kubernetes_use_configmaps                         | boolean       | true      | Recommended! Uses configmaps for Patroni instead of entrypoints. |
 | max_instances                                     | int           | -1        | Maximum number of Postgres pods per cluster. |
 | min_instances                                     | int           | -1        | Minimal number of Postgres pods per cluster. |

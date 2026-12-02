@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"math/big"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,35 +26,34 @@ func TestVerifiedPatroniTransport(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
-	writeCertificate(t, caFile, server.Certificate().Raw)
-	t.Setenv(postgresTLSCAFileEnv, caFile)
+	writeCertificates(t, caFile, server.Certificate().Raw)
 	serverName := server.Certificate().DNSNames[0]
 
-	response, err := newVerifiedHTTPClient(serverName).Get(server.URL)
+	response, err := newVerifiedHTTPClient(serverName, caFile).Get(server.URL)
 	if err != nil {
 		t.Fatalf("trusted server must succeed: %v", err)
 	}
 	response.Body.Close()
 
-	if _, err := newVerifiedHTTPClient("wrong-server.invalid").Get(server.URL); err == nil {
+	if _, err := newVerifiedHTTPClient("wrong-server.invalid", caFile).Get(server.URL); err == nil {
 		t.Fatal("wrong hostname accepted")
 	}
 
-	foreignCA := newCertificateAuthority(t)
-	writeCertificate(t, caFile, foreignCA)
-	if _, err := newVerifiedHTTPClient(serverName).Get(server.URL); err == nil {
+	foreignCA := newPatroniCertificate(t, serverName).Certificate[0]
+	writeCertificates(t, caFile, foreignCA)
+	if _, err := newVerifiedHTTPClient(serverName, caFile).Get(server.URL); err == nil {
 		t.Fatal("untrusted CA accepted")
 	}
 
 	if err := os.WriteFile(caFile, []byte("invalid trust bundle"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newVerifiedHTTPClient(serverName).Get(server.URL); err == nil {
+	if _, err := newVerifiedHTTPClient(serverName, caFile).Get(server.URL); err == nil {
 		t.Fatal("invalid CA accepted")
 	}
 
-	t.Setenv(postgresTLSCAFileEnv, filepath.Join(t.TempDir(), "missing-ca.crt"))
-	if _, err := newVerifiedHTTPClient(serverName).Get(server.URL); err == nil {
+	missingCA := filepath.Join(t.TempDir(), "missing-ca.crt")
+	if _, err := newVerifiedHTTPClient(serverName, missingCA).Get(server.URL); err == nil {
 		t.Fatal("missing CA accepted")
 	}
 }
@@ -64,15 +65,14 @@ func TestVerifiedPatroniTransportRejectsMissingServerNameAndRedirects(t *testing
 	t.Cleanup(redirect.Close)
 
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
-	writeCertificate(t, caFile, redirect.Certificate().Raw)
-	t.Setenv(postgresTLSCAFileEnv, caFile)
+	writeCertificates(t, caFile, redirect.Certificate().Raw)
 	serverName := redirect.Certificate().DNSNames[0]
 
-	if _, err := newVerifiedHTTPClient("").Get(redirect.URL); err == nil {
+	if _, err := newVerifiedHTTPClient("", caFile).Get(redirect.URL); err == nil {
 		t.Fatal("missing server name accepted")
 	}
 
-	response, err := newVerifiedHTTPClient(serverName).Get(redirect.URL)
+	response, err := newVerifiedHTTPClient(serverName, caFile).Get(redirect.URL)
 	if err != nil {
 		t.Fatalf("redirect response failed: %v", err)
 	}
@@ -84,53 +84,115 @@ func TestVerifiedPatroniTransportRejectsMissingServerNameAndRedirects(t *testing
 
 func TestPatroniTransportFollowsTargetPodDeclaration(t *testing.T) {
 	pod := &v1.Pod{
-		Spec: v1.PodSpec{Containers: []v1.Container{{Name: "postgres"}}},
-		Status: v1.PodStatus{
-			PodIP: "192.0.2.8",
-		},
+		Spec:   v1.PodSpec{Containers: []v1.Container{{Name: "postgres"}}},
+		Status: v1.PodStatus{PodIP: "192.0.2.8"},
 	}
-
-	url, err := apiURL(pod)
-	if err != nil || url != "http://192.0.2.8:8008" {
-		t.Fatalf("unexpected legacy endpoint: %s %v", url, err)
-	}
-
-	pod.Spec.Containers[0].Env = []v1.EnvVar{{
-		Name:  "PATRONI_RESTAPI_CERTFILE",
-		Value: "/tls/tls.crt",
-	}}
-	url, err = apiURL(pod)
-	if err != nil || url != "http://192.0.2.8:8008" {
-		t.Fatalf("unexpected env-only endpoint: %s %v", url, err)
-	}
-
-	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, v1.EnvVar{
+	certEnv := v1.EnvVar{
 		Name:  "SPILO_CONFIGURATION",
 		Value: `{"restapi":{"certfile":"/tls/tls.crt"}}`,
-	})
-	url, err = apiURL(pod)
-	if err != nil || url != "https://192.0.2.8:8008" {
-		t.Fatalf("unexpected TLS endpoint: %s %v", url, err)
 	}
-
-	pod.Spec.Containers[0].Env[1].Value = "not-json"
-	url, err = apiURL(pod)
-	if err != nil || url != "https://192.0.2.8:8008" {
-		t.Fatalf("unreadable TLS declaration selected plaintext: %s %v", url, err)
+	envOnly := v1.EnvVar{
+		Name:  "PATRONI_RESTAPI_CERTFILE",
+		Value: "/tls/tls.crt",
+	}
+	unreadable := v1.EnvVar{Name: "SPILO_CONFIGURATION", Value: "not-json"}
+	cases := []struct {
+		name   string
+		caFile string
+		env    []v1.EnvVar
+		scheme string
+	}{
+		{name: "default", scheme: "http"},
+		{name: "pod certificate without an operator CA", env: []v1.EnvVar{certEnv}, scheme: "http"},
+		{name: "unreadable configuration without an operator CA", env: []v1.EnvVar{unreadable}, scheme: "http"},
+		{name: "operator CA only", caFile: "ca.crt", scheme: "http"},
+		{name: "environment variable only", caFile: "ca.crt", env: []v1.EnvVar{envOnly}, scheme: "http"},
+		{name: "operator CA and pod certificate", caFile: "ca.crt", env: []v1.EnvVar{certEnv}, scheme: "https"},
+		{name: "unreadable configuration with an operator CA", caFile: "ca.crt", env: []v1.EnvVar{unreadable}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pod.Spec.Containers[0].Env = tc.env
+			client := New(nil, nil, "", tc.caFile)
+			url, err := client.apiURL(pod)
+			if tc.scheme == "" {
+				if err == nil || !strings.Contains(err.Error(), "SPILO_CONFIGURATION") || url != "" {
+					t.Fatalf("expected a configuration error, got URL %q and error %v", url, err)
+				}
+				return
+			}
+			if want := tc.scheme + "://192.0.2.8:8008"; err != nil || url != want {
+				t.Fatalf("expected URL %q, got %q and error %v", want, url, err)
+			}
+		})
 	}
 }
 
-func writeCertificate(t *testing.T, path string, certificate []byte) {
+func TestPatroniReloadsRotatedCA(t *testing.T) {
+	const serverName = "acid-minimal.default.svc.cluster.local"
+	startServer := func() *httptest.Server {
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		s.TLS = &tls.Config{Certificates: []tls.Certificate{newPatroniCertificate(t, serverName)}}
+		s.StartTLS()
+		t.Cleanup(s.Close)
+		return s
+	}
+	oldServer := startServer()
+	newServer := startServer()
+	caFile := filepath.Join(t.TempDir(), "ca.crt")
+	mtime := time.Now().Add(-time.Hour)
+	updateBundle := func(certificates ...[]byte) {
+		t.Helper()
+		writeCertificates(t, caFile, certificates...)
+		mtime = mtime.Add(time.Minute)
+		if err := os.Chtimes(caFile, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldCA := oldServer.Certificate().Raw
+	newCA := newServer.Certificate().Raw
+	updateBundle(oldCA)
+	client := newVerifiedHTTPClient(serverName, caFile)
+	check := func(server *httptest.Server, trusted bool) {
+		t.Helper()
+		response, err := client.Get(server.URL)
+		if response != nil {
+			response.Body.Close()
+		}
+		if (err == nil) != trusted {
+			t.Fatalf("request to %s: expected trusted=%t, got error %v", server.URL, trusted, err)
+		}
+	}
+	check(oldServer, true)
+	check(newServer, false)
+
+	updateBundle(oldCA, newCA)
+	check(newServer, true)
+	check(oldServer, true)
+
+	updateBundle(newCA)
+	check(oldServer, false)
+	check(newServer, true)
+}
+
+func writeCertificates(t *testing.T, path string, certificates ...[]byte) {
 	t.Helper()
-	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: certificate,
-	}), 0o600); err != nil {
+	var bundle []byte
+	for _, certificate := range certificates {
+		bundle = append(bundle, pem.EncodeToMemory(&pem.Block{
+			Type:  "CERTIFICATE",
+			Bytes: certificate,
+		})...)
+	}
+	if err := os.WriteFile(path, bundle, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func newCertificateAuthority(t *testing.T) []byte {
+func newPatroniCertificate(t *testing.T, serverName string) tls.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -140,7 +202,9 @@ func newCertificateAuthority(t *testing.T) []byte {
 		SerialNumber:          big.NewInt(42),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:              []string{serverName},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 	}
@@ -148,5 +212,5 @@ func newCertificateAuthority(t *testing.T) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return certificate
+	return tls.Certificate{Certificate: [][]byte{certificate}, PrivateKey: key}
 }

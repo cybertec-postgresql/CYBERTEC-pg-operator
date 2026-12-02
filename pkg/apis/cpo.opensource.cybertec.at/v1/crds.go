@@ -1698,6 +1698,9 @@ var OperatorConfigCRDResourceValidation = apiextv1.CustomResourceValidation{
 					"etcd_host": {
 						Type: "string",
 					},
+					"postgres_tls_ca_file": {
+						Type: "string",
+					},
 					"ignore_instance_limits_annotation_key": {
 						Type: "string",
 					},

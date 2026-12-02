@@ -162,6 +162,7 @@ func New(cfg Config, kubeClient k8sutil.KubernetesClient, pgSpec cpov1.Postgresq
 		cluster.logger,
 		nil,
 		fmt.Sprintf("%s.%s.svc.%s", cluster.Name, cluster.Namespace, cluster.OpConfig.ClusterDomain),
+		cfg.OpConfig.PostgresTLSCAFile,
 	)
 	cluster.eventRecorder = eventRecorder
 

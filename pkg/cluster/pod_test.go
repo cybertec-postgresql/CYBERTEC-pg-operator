@@ -89,7 +89,7 @@ func TestGetSwitchoverCandidate(t *testing.T) {
 		mockClient := mocks.NewMockHTTPClient(ctrl)
 		mockClient.EXPECT().Get(gomock.Any()).Return(&response, nil).AnyTimes()
 
-		p := patroni.New(patroniLogger, mockClient, "")
+		p := patroni.New(patroniLogger, mockClient, "", "")
 		cluster.patroni = p
 		mockMasterPod := newMockPod("192.168.100.1")
 		mockMasterPod.Namespace = namespace

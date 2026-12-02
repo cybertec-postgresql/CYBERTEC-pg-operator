@@ -154,7 +154,7 @@ func (c *Cluster) pgConnectionString(dbname string) string {
 	return fmt.Sprintf("host='%s' dbname='%s' %s user='%s' password='%s' connect_timeout='%d'",
 		fmt.Sprintf("%s.%s.svc.%s", c.Name, c.Namespace, c.OpConfig.ClusterDomain),
 		dbname,
-		postgresTLSOptions(),
+		postgresTLSOptions(c.OpConfig.PostgresTLSCAFile),
 		c.systemUsers[constants.SuperuserKeyName].Name,
 		strings.Replace(password, "$", "\\$", -1),
 		constants.PostgresConnectTimeout/time.Second)

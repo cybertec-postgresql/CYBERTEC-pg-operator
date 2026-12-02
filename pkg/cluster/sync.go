@@ -10,6 +10,7 @@ import (
 	"encoding"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"reflect"
@@ -172,7 +173,10 @@ func generateSerialNumber() (*big.Int, error) {
 // Sync syncs the cluster, making sure the actual Kubernetes objects correspond to what is defined in the manifest.
 // Unlike the update, sync does not error out if some objects do not exist and takes care of creating them.
 func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
-	var err error
+	return c.sync(newSpec, c.syncRoles, c.syncDatabases, c.syncPreparedDatabases)
+}
+
+func (c *Cluster) sync(newSpec *cpov1.Postgresql, syncRoles, syncDatabases, syncPreparedDatabases func() error) (err error) {
 	var syncErrors []error
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -255,9 +259,7 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	c.logger.Debug("syncing statefulsets")
 	if err = c.syncStatefulSet(); err != nil {
 		if !k8sutil.ResourceAlreadyExists(err) {
-			err = fmt.Errorf("could not sync statefulsets: %v", err)
-			syncErrors = append(syncErrors, err)
-			// return err
+			syncErrors = append(syncErrors, fmt.Errorf("could not sync statefulsets: %w", err))
 		}
 	}
 
@@ -302,48 +304,36 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	if needDBAccess && !leaderNotReady {
 
 		c.logger.Debug("syncing roles")
-		if err = c.syncRoles(); err != nil {
-			c.logger.Errorf("could not sync roles: %v", err)
+		if err := syncRoles(); err != nil {
+			err = fmt.Errorf("could not sync roles: %w", err)
+			c.logger.Error(err)
+			syncErrors = append(syncErrors, err)
 		}
 
 		c.logger.Debug("syncing databases")
-		if err = c.syncDatabases(); err != nil {
-			c.logger.Errorf("could not sync databases: %v", err)
+		if err := syncDatabases(); err != nil {
+			err = fmt.Errorf("could not sync databases: %w", err)
+			c.logger.Error(err)
+			syncErrors = append(syncErrors, err)
 		}
 
 		c.logger.Debug("syncing prepared databases with schemas")
-		if err = c.syncPreparedDatabases(); err != nil {
-			c.logger.Errorf("could not sync prepared database: %v", err)
+		if err := syncPreparedDatabases(); err != nil {
+			err = fmt.Errorf("could not sync prepared databases: %w", err)
+			c.logger.Error(err)
+			syncErrors = append(syncErrors, err)
 		}
 	}
 
-	// if !(c.databaseAccessDisabled() || c.getNumberOfInstances(&newSpec.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress()) {
-	// 	c.logger.Debug("syncing roles")
-	// 	if err = c.syncRoles(); err != nil {
-	// 		c.logger.Errorf("could not sync roles: %v", err)
-	// 	}
-	// 	c.logger.Debug("syncing databases")
-	// 	if err = c.syncDatabases(); err != nil {
-	// 		c.logger.Errorf("could not sync databases: %v", err)
-	// 	}
-	// 	c.logger.Debug("syncing prepared databases with schemas")
-	// 	if err = c.syncPreparedDatabases(); err != nil {
-	// 		c.logger.Errorf("could not sync prepared database: %v", err)
-	// 	}
-	// }
-
 	// sync connection pooler
-	if _, err = c.syncConnectionPooler(&oldSpec, newSpec, c.installLookupFunction); err != nil {
-		// return fmt.Errorf("could not sync connection pooler: %v", err)
-		err = fmt.Errorf("could not sync connection pooler: %v", err)
-		syncErrors = append(syncErrors, err)
+	if _, err := c.syncConnectionPooler(&oldSpec, newSpec, c.installLookupFunction); err != nil {
+		syncErrors = append(syncErrors, fmt.Errorf("could not sync connection pooler: %w", err))
 	}
 
 	if len(c.Spec.Streams) > 0 {
 		c.logger.Debug("syncing streams")
-		if err = c.syncStreams(); err != nil {
-			err = fmt.Errorf("could not sync streams: %v", err)
-			return err
+		if err := c.syncStreams(); err != nil {
+			return errors.Join(append(syncErrors, fmt.Errorf("could not sync streams: %w", err))...)
 		}
 	}
 
@@ -353,21 +343,20 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	if restoreId != "" && newSpec.Status.RestoreID != restoreId {
 		if c.restoreInProgress() || c.Status.RestoreID != restoreId {
 			if err := c.processRestore(newSpec); err != nil {
-				return fmt.Errorf("restoring backup failed: %v", err)
+				return errors.Join(append(syncErrors, fmt.Errorf("restoring backup failed: %w", err))...)
 			}
 		}
 	}
 
-	// Major version upgrade must only run after success of all earlier operations, must remain last item in sync
+	if err := errors.Join(syncErrors...); err != nil {
+		return err
+	}
+
+	// Run the major version upgrade after all earlier sync operations succeed.
 	if err := c.majorVersionUpgrade(); err != nil {
 		c.logger.Errorf("major version upgrade failed: %v", err)
 	}
-
-	if len(syncErrors) > 0 {
-		return fmt.Errorf("multiple sync errors: %v", syncErrors)
-	}
 	return nil
-	// return err
 }
 
 func (c *Cluster) deletePgbackrestRepoHostObjects() error {

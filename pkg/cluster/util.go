@@ -498,6 +498,25 @@ func (c *Cluster) waitStatefulsetPodsReady() error {
 	return nil
 }
 
+// waitStatefulsetPodsGone blocks until all StatefulSet pods have terminated.
+func (c *Cluster) waitStatefulsetPodsGone() error {
+	c.setProcessName("waiting for statefulset pods to terminate")
+	return retryutil.Retry(c.OpConfig.ResourceCheckInterval, c.OpConfig.PodTerminateGracePeriod,
+		func() (bool, error) {
+			sts, err := c.KubeClient.StatefulSets(c.Namespace).Get(
+				context.TODO(), c.statefulSetName(), metav1.GetOptions{})
+			if err != nil {
+				if k8sutil.ResourceNotFound(err) {
+					c.Statefulset = nil
+					return true, nil
+				}
+				return false, fmt.Errorf("could not get statefulset: %w", err)
+			}
+			c.Statefulset = sts
+			return sts.Status.Replicas == 0, nil
+		})
+}
+
 func (c *Cluster) waitForPrimaryLoadBalancerIp() error {
 	return retryutil.Retry(c.OpConfig.ResourceCheckInterval, c.OpConfig.ResourceCheckTimeout,
 		func() (bool, error) {

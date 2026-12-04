@@ -381,6 +381,16 @@ spec:
                     - whenUnsatisfiable
                   type: object
                 type: array
+              lifecycle:
+                description: LifecycleSpec describes the lifecycle state of a Postgres cluster.
+                properties:
+                  phase:
+                    description: LifecyclePhase describes the desired lifecycle state of a Postgres cluster.
+                    enum:
+                    - ""
+                    - stopped
+                    type: string
+                type: object
               logicalBackupSchedule:
                 type: string
                 pattern: '^(\d+|\*)(/\d+)?(\s+(\d+|\*)(/\d+)?){4}$'
@@ -760,6 +770,7 @@ spec:
                       - 128
                       - 192
                       - 256
+                type: object
               teamId:
                 type: string
               tls:
@@ -1045,5 +1056,16 @@ spec:
                       - repos
           status:
             type: object
-            additionalProperties:
-              type: string
+            properties:
+              PostgresClusterStatus:
+                type: string
+              RestoreID:
+                type: string
+              previousNumberOfInstances:
+                format: int32
+                type: integer
+              previousPoolerInstances:
+                type: object
+                additionalProperties:
+                  format: int32
+                  type: integer

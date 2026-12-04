@@ -1754,6 +1754,12 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 		persistentVolumeClaimRetentionPolicy.WhenScaled = appsv1.RetainPersistentVolumeClaimRetentionPolicyType
 	}
 
+	// Hibernation scales the cluster to zero. Never let that delete the data
+	// volumes, even if the operator is configured with when_scaled=delete.
+	if spec.Lifecycle != nil && spec.Lifecycle.Phase.Stopped() {
+		persistentVolumeClaimRetentionPolicy.WhenScaled = appsv1.RetainPersistentVolumeClaimRetentionPolicyType
+	}
+
 	statefulSet := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            c.statefulSetName(),
@@ -2307,6 +2313,13 @@ func (c *Cluster) getNumberOfInstances(spec *cpov1.PostgresSpec) int32 {
 	instanceLimitAnnotationKey := c.OpConfig.IgnoreInstanceLimitsAnnotationKey
 	cur := spec.NumberOfInstances
 	newcur := cur
+
+	// Hibernation must be able to scale to zero even when min_instances is
+	// configured. Without this bypass the operator would immediately scale the
+	// cluster back up before it can reach Stopped.
+	if cur == 0 && spec.Lifecycle != nil && spec.Lifecycle.Phase.Stopped() {
+		return 0
+	}
 
 	if instanceLimitAnnotationKey != "" {
 		if value, exists := c.ObjectMeta.Annotations[instanceLimitAnnotationKey]; exists && value == "true" {
@@ -3598,6 +3611,8 @@ func (c *Cluster) generatePgbackrestJob(spec *cpov1.PostgresSpec, backup *cpov1.
 		schedule = c.OpConfig.LogicalBackupSchedule
 	}
 
+	suspend := spec.Lifecycle != nil && spec.Lifecycle.Phase.Stopped()
+
 	cronJob := &batchv1.CronJob{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        c.getPgbackrestJobName(repo.Name, backupType),
@@ -3609,6 +3624,7 @@ func (c *Cluster) generatePgbackrestJob(spec *cpov1.PostgresSpec, backup *cpov1.
 			Schedule:          schedule,
 			JobTemplate:       jobTemplateSpec,
 			ConcurrencyPolicy: batchv1.ForbidConcurrent,
+			Suspend:           &suspend,
 		},
 	}
 

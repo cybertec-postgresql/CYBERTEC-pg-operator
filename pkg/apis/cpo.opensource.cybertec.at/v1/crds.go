@@ -492,6 +492,18 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 							},
 						},
 					},
+					"lifecycle": {
+						Type: "object",
+						Properties: map[string]apiextv1.JSONSchemaProps{
+							"phase": {
+								Type: "string",
+								Enum: []apiextv1.JSON{
+									{Raw: []byte(`""`)},
+									{Raw: []byte(`"stopped"`)},
+								},
+							},
+						},
+					},
 					"logicalBackupSchedule": {
 						Type:    "string",
 						Pattern: "^(\\d+|\\*)(/\\d+)?(\\s+(\\d+|\\*)(/\\d+)?){4}$",
@@ -1629,9 +1641,25 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 			},
 			"status": {
 				Type: "object",
-				AdditionalProperties: &apiextv1.JSONSchemaPropsOrBool{
-					Schema: &apiextv1.JSONSchemaProps{
+				Properties: map[string]apiextv1.JSONSchemaProps{
+					"PostgresClusterStatus": {
 						Type: "string",
+					},
+					"RestoreID": {
+						Type: "string",
+					},
+					"previousNumberOfInstances": {
+						Type:   "integer",
+						Format: "int32",
+					},
+					"previousPoolerInstances": {
+						Type: "object",
+						AdditionalProperties: &apiextv1.JSONSchemaPropsOrBool{
+							Schema: &apiextv1.JSONSchemaProps{
+								Type:   "integer",
+								Format: "int32",
+							},
+						},
 					},
 				},
 			},

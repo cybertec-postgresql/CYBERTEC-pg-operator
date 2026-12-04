@@ -2631,6 +2631,11 @@ func (c *Cluster) generateSingleUserSecret(namespace string, pgUser spec.PgUser)
 	return &secret
 }
 
+// isEmptySiteWithoutLoadBalancer tells whether the manifest asks for no instances and explicitly for no primary load balancer
+func isEmptySiteWithoutLoadBalancer(spec *cpov1.PostgresSpec) bool {
+	return spec.NumberOfInstances == 0 && spec.EnableMasterLoadBalancer != nil && !*spec.EnableMasterLoadBalancer
+}
+
 func (c *Cluster) shouldCreateLoadBalancerForService(role PostgresRole, spec *cpov1.PostgresSpec) bool {
 
 	switch role {
@@ -2646,9 +2651,11 @@ func (c *Cluster) shouldCreateLoadBalancerForService(role PostgresRole, spec *cp
 		return c.OpConfig.EnableReplicaLoadBalancer
 
 	case Master:
-		// If multisite is enabled at manifest or operator configuration we always
-		// need a load balancer
-		if c.multisiteEnabled() {
+		// If multisite is enabled at manifest or operator configuration we
+		// need a load balancer, other sites replicate through it. A cluster
+		// without any instance on this site has nothing to be reached, so it
+		// can opt out by disabling the load balancer in its manifest.
+		if c.multisiteEnabled() && !isEmptySiteWithoutLoadBalancer(spec) {
 			return true
 		}
 
@@ -3677,7 +3684,11 @@ func (c *Cluster) getPgbackrestJobName(repoName string, backupType string) (jobN
 func (c *Cluster) generateMultisiteEnvVars() ([]v1.EnvVar, []cpov1.AdditionalVolume) {
 	site, err := c.getPrimaryLoadBalancerIp()
 	if err != nil {
-		c.logger.Errorf("Error getting primary load balancer IP for %s: %s", c.Name, err)
+		if isEmptySiteWithoutLoadBalancer(&c.Spec) {
+			c.logger.Debugf("%s has no instances and no load balancer on this site", c.Name)
+		} else {
+			c.logger.Errorf("Error getting primary load balancer IP for %s: %s", c.Name, err)
+		}
 		site = ""
 	}
 	clsConf := c.Spec.Multisite

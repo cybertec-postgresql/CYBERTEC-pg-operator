@@ -64,6 +64,20 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 		return fmt.Errorf("BUG: restore id should not be empty")
 	}
 
+	if c.RestoreCM == nil {
+		// An event queued while a restore was running carries the status from before the restore completed. Running
+		// the restore a second time would discard everything written since, so ask for the current status.
+		completed, err := c.restoreCompleted(currentRestoreId)
+		if err != nil {
+			return fmt.Errorf("could not check whether restore %s has been completed: %v", currentRestoreId, err)
+		}
+		if completed {
+			c.logger.Infof("restore job %s has been completed already, ignoring an outdated request", currentRestoreId)
+			c.Status.RestoreID = currentRestoreId
+			return nil
+		}
+	}
+
 	c.logger.Infof("Running restore job %s", currentRestoreId)
 
 	var restore *cpov1.Restore
@@ -169,6 +183,15 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 	c.logger.Infof("Restore successfully completed")
 
 	return nil
+}
+
+// restoreCompleted tells from the stored manifest whether the restore has been recorded as completed
+func (c *Cluster) restoreCompleted(restoreId string) (bool, error) {
+	current, err := c.KubeClient.PostgresqlsGetter.Postgresqls(c.Namespace).Get(context.TODO(), c.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	return current.Status.RestoreID == restoreId, nil
 }
 
 // discardReplicaVolumes removes the volume claims of all pods but the first one. The statefulset must not run any of

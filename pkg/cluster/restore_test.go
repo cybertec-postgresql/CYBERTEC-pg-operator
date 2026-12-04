@@ -131,6 +131,12 @@ func TestRestoreRebuildsReplicas(t *testing.T) {
 	_, err = clientSet.CoreV1().ConfigMaps(restoreTestNamespace).Get(ctx, c.getPgbackrestRestoreConfigmapName(), metav1.GetOptions{})
 	assert.Error(t, err, "the restore configmap is removed")
 	assert.Equal(t, "1", c.Status.RestoreID)
+
+	// an event queued while the restore was running still carries the old status: the restore must not run again
+	require.NoError(t, c.processRestore(&pg))
+	_, err = clientSet.CoreV1().ConfigMaps(restoreTestNamespace).Get(ctx, c.getPgbackrestRestoreConfigmapName(), metav1.GetOptions{})
+	assert.Error(t, err, "no new restore is recorded")
+	assert.Equal(t, int32(3), *c.Statefulset.Spec.Replicas, "the pods are not stopped")
 }
 
 func TestDiscardReplicaVolumesWaitsForTheReplicaPods(t *testing.T) {

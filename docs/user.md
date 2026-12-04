@@ -1274,3 +1274,38 @@ As of now, the operator does not sync the pooler deployment automatically
 which means that changes in the pod template are not caught. You need to
 toggle `enableConnectionPooler` to set environment variables, volumes, secret
 mounts and securityContext required for TLS support in the pooler pod.
+
+## Cluster hibernation
+
+A running cluster can be hibernated by setting `lifecycle.phase` to `"stopped"`
+in the cluster manifest:
+
+```yaml
+apiVersion: cpo.opensource.cybertec.at/v1
+kind: postgresql
+metadata:
+  name: acid-test-cluster
+spec:
+  teamId: "test-team"
+  numberOfInstances: 3
+  lifecycle:
+    phase: "stopped"
+```
+
+The operator stores the previous replica counts, scales the PostgreSQL
+StatefulSet and connection poolers to zero, suspends logical and pgBackRest
+backup CronJobs, and reports `Stopping` followed by `Stopped`.
+
+To wake the cluster up, remove `lifecycle.phase` or set it to an empty string:
+
+```yaml
+spec:
+  # lifecycle.phase is not set or is empty
+```
+
+The operator restores the previous replica counts, resumes backup CronJobs,
+and reports `Updating` followed by `Running`.
+
+While a cluster is `Stopping` or `Stopped`, configuration changes are blocked.
+A cluster that is fully `Stopped` is skipped during periodic reconciliation.
+Persistent volumes are retained for the whole hibernation cycle.

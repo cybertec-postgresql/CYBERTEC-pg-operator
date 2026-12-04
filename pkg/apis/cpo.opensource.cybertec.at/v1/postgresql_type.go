@@ -91,6 +91,7 @@ type PostgresSpec struct {
 	TLS                           *TLSDescription    `json:"tls,omitempty"`
 	AdditionalVolumes             []AdditionalVolume `json:"additionalVolumes,omitempty"`
 	Streams                       []Stream           `json:"streams,omitempty"`
+	Lifecycle                     *LifecycleSpec     `json:"lifecycle,omitempty"`
 	Env                           []v1.EnvVar        `json:"env,omitempty"`
 	Labels                        map[string]string  `json:"labels,omitempty" name:"labels" default:""`
 	Backup                        *Backup            `json:"backup,omitempty"`
@@ -200,6 +201,12 @@ type StandbyDescription struct {
 	StandbyPrimarySlotName string `json:"standby_primary_slot_name,omitempty"`
 }
 
+// LifecycleSpec describes the lifecycle state of a Postgres cluster.
+type LifecycleSpec struct {
+	// +kubebuilder:validation:Enum="";stopped
+	Phase LifecyclePhase `json:"phase,omitempty"`
+}
+
 // TLSDescription specs TLS properties
 type TLSDescription struct {
 	SecretName      string `json:"secretName,omitempty"`
@@ -239,8 +246,10 @@ type UserFlags []string
 
 // PostgresStatus contains status of the PostgreSQL cluster (running, creation failed etc.)
 type PostgresStatus struct {
-	PostgresClusterStatus string `json:"PostgresClusterStatus"`
-	RestoreID             string `json:"RestoreID"`
+	PostgresClusterStatus     string           `json:"PostgresClusterStatus"`
+	RestoreID                 string           `json:"RestoreID"`
+	PreviousNumberOfInstances int32            `json:"previousNumberOfInstances,omitempty"`
+	PreviousPoolerInstances   map[string]int32 `json:"previousPoolerInstances,omitempty"`
 }
 
 // ConnectionPooler Options for connection pooler
@@ -254,17 +263,17 @@ type PostgresStatus struct {
 // makes sense to expose. E.g. pool size (min/max boundaries), max client
 // connections etc.
 type ConnectionPooler struct {
-	NumberOfInstances *int32            `json:"numberOfInstances,omitempty"`
-	Schema            string            `json:"schema,omitempty"`
-	User              string            `json:"user,omitempty"`
+	NumberOfInstances *int32 `json:"numberOfInstances,omitempty"`
+	Schema            string `json:"schema,omitempty"`
+	User              string `json:"user,omitempty"`
 	// Deprecated: use Parameters["pool_mode"] instead.
-	Mode              string            `json:"mode,omitempty"`
-	DockerImage       string            `json:"dockerImage,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	DockerImage string `json:"dockerImage,omitempty"`
 	// Deprecated: use Parameters["max_db_connections"] instead (note: that value applies per pooler pod).
-	MaxDBConnections  *int32            `json:"maxDBConnections,omitempty"`
-	Parameters        map[string]string `json:"parameters,omitempty"`
-	Env               []v1.EnvVar       `json:"env,omitempty"`
-	Labels            map[string]string `json:"labels,omitempty" name:"labels" default:""`
+	MaxDBConnections *int32            `json:"maxDBConnections,omitempty"`
+	Parameters       map[string]string `json:"parameters,omitempty"`
+	Env              []v1.EnvVar       `json:"env,omitempty"`
+	Labels           map[string]string `json:"labels,omitempty" name:"labels" default:""`
 
 	*Resources `json:"resources,omitempty"`
 }

@@ -172,20 +172,51 @@ func generateSerialNumber() (*big.Int, error) {
 // Sync syncs the cluster, making sure the actual Kubernetes objects correspond to what is defined in the manifest.
 // Unlike the update, sync does not error out if some objects do not exist and takes care of creating them.
 func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
-	var err error
-	var syncErrors []error
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	var action LifecycleAction
+	err := c.syncStateLocked(newSpec, &action)
+	if err != nil {
+		return err
+	}
+
+	if c.Status.Stopping() {
+		return c.completeStoppingTransition(newSpec)
+	}
+	if action == LifecycleActionWakeUp {
+		return c.completeWakeUp(newSpec)
+	}
+
+	return nil
+}
+
+// syncStateLocked performs reconciliation. The caller must hold c.mu.
+func (c *Cluster) syncStateLocked(newSpec *cpov1.Postgresql, action *LifecycleAction) (err error) {
+	var syncErrors []error
+	*action = LifecycleActionNone
+
 	oldSpec := c.Postgresql
+	if oldSpec.Status.PostgresClusterStatus != "" {
+		// The in-memory status is authoritative. Watch events can carry a
+		// status that predates the operator's own latest lifecycle write.
+		newSpec.Status = *oldSpec.Status.DeepCopy()
+	}
 	c.setSpec(newSpec)
 
 	defer func() {
 		if err != nil {
-			c.logger.Warningf("error while syncing cluster state: %v", err)
-			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusSyncFailed)
-		} else if !c.Status.Running() {
-			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusRunning)
+			if *action == LifecycleActionNone && !c.Status.Stopping() && !c.Status.Stopped() {
+				c.logger.Warningf("error while syncing cluster state: %v", err)
+				if pg, statusErr := c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusSyncFailed); statusErr == nil {
+					c.Status = pg.Status
+				}
+			}
+		} else if !c.Status.Running() && !c.Status.Stopping() && !c.Status.Stopped() &&
+			oldSpec.Spec.NumberOfInstances > 0 {
+			if pg, statusErr := c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusRunning); statusErr == nil {
+				c.Status = pg.Status
+			}
 		}
 	}()
 
@@ -207,6 +238,29 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 
 	if pgLabelsChanged || repoLabelsChanged {
 		c.logger.Infof("Labels drift detected in Sync: pgLabelsChanged=%v, repoLabelsChanged=%v", pgLabelsChanged, repoLabelsChanged)
+	}
+
+	// Lifecycle handling happens before any DB-dependent reconciliation.
+	proceed, lifecycleAction, perr := c.prepareLifecycleTransition(&newSpec, oldSpec)
+	*action = lifecycleAction
+	if perr != nil {
+		return perr
+	}
+	if !proceed {
+		return nil
+	}
+
+	// Recover side resources after an operator restart in the middle of a
+	// wake-up. The PostgreSQL StatefulSet is reconciled by the normal sync
+	// below; poolers and scheduled backups would otherwise stay scaled down or
+	// suspended because their desired state does not change.
+	if *action == LifecycleActionNone && c.Status.Updating() && c.getNumberOfInstances(&newSpec.Spec) > 0 {
+		if err := c.resumeBackupJobs(); err != nil {
+			c.logger.Warningf("[lifecycle] could not resume backup jobs during wake recovery: %v", err)
+		}
+		if err := c.scalePoolerUp(newSpec); err != nil {
+			c.logger.Warningf("[lifecycle] could not restore poolers during wake recovery: %v", err)
+		}
 	}
 
 	// Make sure we know about any in progress restores before touching other stuff
@@ -294,9 +348,11 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	// Check if Cluster has an Leader
 	needDBAccess := !(c.databaseAccessDisabled() || c.getNumberOfInstances(&newSpec.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress())
 	leaderNotReady := false
-	if err := c.waitForLeader(60 * time.Second); err != nil {
-		c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
-		leaderNotReady = true
+	if needDBAccess {
+		if err := c.waitForLeader(60 * time.Second); err != nil {
+			c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
+			leaderNotReady = true
+		}
 	}
 	// create database objects unless we are running without pods or disabled that feature explicitly
 	if needDBAccess && !leaderNotReady {
@@ -332,11 +388,13 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	// 	}
 	// }
 
-	// sync connection pooler
-	if _, err = c.syncConnectionPooler(&oldSpec, newSpec, c.installLookupFunction); err != nil {
-		// return fmt.Errorf("could not sync connection pooler: %v", err)
-		err = fmt.Errorf("could not sync connection pooler: %v", err)
-		syncErrors = append(syncErrors, err)
+	// sync connection pooler. Hibernated clusters are scaled down separately
+	// and must not be scaled back up by a periodic sync.
+	if c.getNumberOfInstances(&newSpec.Spec) > 0 {
+		if _, err = c.syncConnectionPooler(&oldSpec, newSpec, c.installLookupFunction); err != nil {
+			err = fmt.Errorf("could not sync connection pooler: %v", err)
+			syncErrors = append(syncErrors, err)
+		}
 	}
 
 	if len(c.Spec.Streams) > 0 {
@@ -359,8 +417,10 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	}
 
 	// Major version upgrade must only run after success of all earlier operations, must remain last item in sync
-	if err := c.majorVersionUpgrade(); err != nil {
-		c.logger.Errorf("major version upgrade failed: %v", err)
+	if c.getNumberOfInstances(&newSpec.Spec) > 0 {
+		if err := c.majorVersionUpgrade(); err != nil {
+			c.logger.Errorf("major version upgrade failed: %v", err)
+		}
 	}
 
 	if len(syncErrors) > 0 {
@@ -700,6 +760,14 @@ func (c *Cluster) syncStatefulSet() error {
 	pods, err = c.listPodsOfType(TYPE_POSTGRESQL)
 	if err != nil {
 		c.logger.Warnf("could not get list of pods to apply PostgreSQL parameters only to be set via Patroni API: %v", err)
+	}
+
+	// Hibernation is scaling down to zero; do not talk to terminating pods or
+	// try to recreate them.
+	if c.getNumberOfInstances(&c.Spec) <= 0 {
+		pods = nil
+		podsToRecreate = nil
+		switchoverCandidates = nil
 	}
 
 	requiredPgParameters := make(map[string]string)

@@ -799,3 +799,55 @@ func TestPostgresqlClone(t *testing.T) {
 		})
 	}
 }
+
+func TestLifecyclePhaseStopped(t *testing.T) {
+	if !LifecyclePhaseStopped.Stopped() {
+		t.Fatal("expected LifecyclePhaseStopped to report stopped")
+	}
+	if LifecyclePhase("").Stopped() {
+		t.Fatal("expected empty lifecycle phase not to report stopped")
+	}
+	if LifecyclePhase("STOPPED").Stopped() {
+		t.Fatal("expected lifecycle phase matching to be case-sensitive")
+	}
+}
+
+func TestPostgresStatusLifecycleFieldsJSONRoundTrip(t *testing.T) {
+	in := PostgresStatus{
+		PostgresClusterStatus:     ClusterStatusStopped,
+		RestoreID:                 "restore-123",
+		PreviousNumberOfInstances: 3,
+		PreviousPoolerInstances:   map[string]int32{"master": 2, "replica": 1},
+	}
+
+	data, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("could not marshal status: %v", err)
+	}
+
+	var out PostgresStatus
+	if err := out.UnmarshalJSON(data); err != nil {
+		t.Fatalf("could not unmarshal status: %v", err)
+	}
+
+	if !reflect.DeepEqual(in, out) {
+		t.Fatalf("status round trip mismatch: expected %#v, got %#v", in, out)
+	}
+}
+
+func TestLifecycleSpecJSONRoundTrip(t *testing.T) {
+	in := LifecycleSpec{Phase: LifecyclePhaseStopped}
+	data, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("could not marshal lifecycle spec: %v", err)
+	}
+
+	var out LifecycleSpec
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("could not unmarshal lifecycle spec: %v", err)
+	}
+
+	if out.Phase != LifecyclePhaseStopped {
+		t.Fatalf("expected phase %q, got %q", LifecyclePhaseStopped, out.Phase)
+	}
+}

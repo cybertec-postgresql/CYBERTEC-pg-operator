@@ -34,6 +34,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -933,14 +934,82 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusUpdating)
-	c.setSpec(newSpec)
+	// Block spec changes while the cluster is stopping or stopped. Waking up
+	// clears lifecycle.phase, which is explicitly allowed below.
+	blocked, err := c.shouldBlockLifecycleUpdate(newSpec)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return nil
+	}
+
+	// Handle lifecycle transitions before the normal update path so the
+	// cluster is never treated as an ordinary spec update.
+	handled, err := c.handleHibernateAndWakeUp(newSpec)
+	if err != nil {
+		return err
+	}
+	if handled {
+		return nil
+	}
+
+	// A stopped cluster without a usable wake signal has no normal update path.
+	if c.Status.Stopped() {
+		return nil
+	}
+
+	// Do not clobber a lifecycle status already written by a previous update.
+	isLifecycleActive := newSpec.Status.PostgresClusterStatus == cpov1.ClusterStatusUpdating ||
+		newSpec.Status.PostgresClusterStatus == cpov1.ClusterStatusStopping ||
+		newSpec.Status.PostgresClusterStatus == cpov1.ClusterStatusStopped
+
+	if !isLifecycleActive {
+		newSpec.Status = *c.Status.DeepCopy()
+		newSpec.Status.PostgresClusterStatus = cpov1.ClusterStatusUpdating
+		pgUpdated, err := c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusUpdating)
+		if err != nil {
+			return fmt.Errorf("could not set cluster status to updating: %w", err)
+		}
+		newSpec.ResourceVersion = pgUpdated.ResourceVersion
+		newSpec.Status = pgUpdated.Status
+	}
+
+	if !isInMaintenanceWindow(newSpec.Spec.MaintenanceWindows) {
+		// do not apply any major version related changes yet
+		newSpec.Spec.PostgresqlParam.PgVersion = oldSpec.Spec.PostgresqlParam.PgVersion
+	}
+
+	if !isLifecycleActive {
+		c.setSpec(newSpec)
+	} else {
+		cached, _ := c.GetSpec()
+		// Watch events can carry a status that predates the latest lifecycle
+		// write. Preserve the authoritative status, but take metadata and spec
+		// from the event so user edits are not dropped.
+		merged := newSpec.DeepCopy()
+		merged.Status = cached.Status
+		c.setSpec(merged)
+	}
 
 	defer func() {
+		if isLifecycleActive {
+			return
+		}
+
+		currentStatus := newSpec.Status.DeepCopy()
+		newSpec.Status.PostgresClusterStatus = cpov1.ClusterStatusRunning
 		if updateFailed {
-			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusUpdateFailed)
-		} else {
-			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusRunning)
+			newSpec.Status.PostgresClusterStatus = cpov1.ClusterStatusUpdateFailed
+		}
+
+		if !equality.Semantic.DeepEqual(currentStatus, &newSpec.Status) {
+			pgUpdatedStatus, err := c.KubeClient.SetPostgresCRDStatus(c.clusterName(), newSpec.Status.PostgresClusterStatus)
+			if err != nil {
+				c.logger.Warningf("could not set cluster status: %v", err)
+				return
+			}
+			c.setSpec(pgUpdatedStatus)
 		}
 	}()
 
@@ -1211,12 +1280,15 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 
 	}()
 
-	// Ensure the cluster has a leader
+	// Ensure the cluster has a leader when there is a database to query.
 	leaderNotReady := false
-	if err := c.waitForLeader(60 * time.Second); err != nil {
-		c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
-		updateFailed = true
-		leaderNotReady = true
+	needDBAccess := !(c.databaseAccessDisabled() || c.getNumberOfInstances(&c.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress())
+	if needDBAccess {
+		if err := c.waitForLeader(60 * time.Second); err != nil {
+			c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
+			updateFailed = true
+			leaderNotReady = true
+		}
 	}
 
 	// Roles and Databases
@@ -1248,9 +1320,11 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	// need to process. In the future we may want to do this more careful and
 	// check which databases we need to process, but even repeating the whole
 	// installation process should be good enough.
-	if _, err := c.syncConnectionPooler(oldSpec, newSpec, c.installLookupFunction); err != nil {
-		c.logger.Errorf("could not sync connection pooler: %v", err)
-		updateFailed = true
+	if c.getNumberOfInstances(&newSpec.Spec) > 0 {
+		if _, err := c.syncConnectionPooler(oldSpec, newSpec, c.installLookupFunction); err != nil {
+			c.logger.Errorf("could not sync connection pooler: %v", err)
+			updateFailed = true
+		}
 	}
 
 	// Check if we need to call addMonitoringPermissions-func
@@ -1286,7 +1360,7 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 		}
 	}
 
-	if !updateFailed {
+	if !updateFailed && c.getNumberOfInstances(&newSpec.Spec) > 0 {
 		if upgradeErr := c.executeMajorVersionUpgrade(); upgradeErr != nil {
 			c.logger.Errorf("major version upgrade failed: %v", upgradeErr)
 			updateFailed = true

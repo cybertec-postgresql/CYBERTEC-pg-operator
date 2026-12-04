@@ -158,6 +158,12 @@ func getPodIndex(podName string) (int32, error) {
 }
 
 func (c *Cluster) preScaleDown(newStatefulSet *appsv1.StatefulSet) error {
+	// Hibernation scales all the way to zero. There is no need to move the
+	// primary to pod-0 first.
+	if newStatefulSet.Spec.Replicas != nil && *newStatefulSet.Spec.Replicas == 0 {
+		return nil
+	}
+
 	masterPod, err := c.getRolePods(Master)
 	if err != nil {
 		return fmt.Errorf("could not get master pod: %v", err)

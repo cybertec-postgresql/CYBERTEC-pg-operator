@@ -3180,7 +3180,6 @@ func TestGenerateCapabilities(t *testing.T) {
 			configured: nil,
 			capabilities: &v1.Capabilities{
 				Drop: []v1.Capability{"ALL"},
-				Add:  []v1.Capability{},
 			},
 			err: fmt.Errorf("expected drop-all with no additional capabilities"),
 		},
@@ -3189,7 +3188,6 @@ func TestGenerateCapabilities(t *testing.T) {
 			configured: []string{},
 			capabilities: &v1.Capabilities{
 				Drop: []v1.Capability{"ALL"},
-				Add:  []v1.Capability{},
 			},
 			err: fmt.Errorf("expected drop-all with no additional capabilities"),
 		},

@@ -266,6 +266,11 @@ To do this a load balancer service is created in each cluster for the cluster le
 then waits for an external IP to be assigned and injects it into the database pods to be used for
 advertising their identity.
 
+A site which has no instances of a cluster (`numberOfInstances: 0`) does not need an address for it. Set
+`enableMasterLoadBalancer: false` in the manifest of that site and no load balancer is created. When the cluster gets
+instances on that site later, a load balancer is created regardless of that setting, and the operator waits for its
+address before the pods start.
+
 ## Observing operations
 
 If database pods have not been created, the first place to check for information is operator logs. Operator logs can 

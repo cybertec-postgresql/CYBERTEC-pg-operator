@@ -380,7 +380,7 @@ func (c *Cluster) Create() (err error) {
 		}
 	}
 
-	if c.multisiteEnabled() {
+	if c.multisiteEnabled() && !isEmptySiteWithoutLoadBalancer(&c.Spec) {
 		c.logger.Infof("waiting for load balancer IP to be assigned")
 		c.waitForPrimaryLoadBalancerIp()
 	}

@@ -418,6 +418,20 @@ func (c *Cluster) syncServices() error {
 		}
 	}
 
+	return c.waitForLoadBalancerOfFirstInstances()
+}
+
+// waitForLoadBalancerOfFirstInstances makes sure that the address of the primary load balancer is known before a multisite
+// cluster gets its first instances on this site: the pods advertise it to the other sites, and a service which has only
+// just become a load balancer may not have been assigned one yet.
+func (c *Cluster) waitForLoadBalancerOfFirstInstances() error {
+	if !c.multisiteEnabled() || c.Spec.NumberOfInstances == 0 ||
+		c.Statefulset == nil || c.Statefulset.Spec.Replicas == nil || *c.Statefulset.Spec.Replicas != 0 {
+		return nil
+	}
+	if err := c.waitForPrimaryLoadBalancerIp(); err != nil {
+		return fmt.Errorf("could not get the address of the primary load balancer: %v", err)
+	}
 	return nil
 }
 

@@ -388,15 +388,74 @@ func (c *Cluster) setStatefulSetReplicaCount(n int) error {
 	return err
 }
 
+// stopCluster stops all database pods, the primary last. A replica which is still running when the primary goes away
+// takes over and starts a new timeline behind the point that is going to be restored. A restore along that timeline
+// leaves a timeline history which is not in ascending order, and replicas created from a backup taken after the target
+// can then neither start nor be rewound ("requested timeline N is not a child of this server's history").
 func (c *Cluster) stopCluster() error {
 	c.logger.Infof("Making sure all database pods have been stopped")
+	// before the statefulset is scaled down: it removes the pod with the highest ordinal first, whatever its role
+	replicas, err := c.deleteReplicaPods()
+	if err != nil {
+		return err
+	}
 	if err := c.setStatefulSetReplicaCount(0); err != nil {
 		return err
+	}
+	if err := c.waitForPodsGone(replicas); err != nil {
+		return fmt.Errorf("replicas have not stopped: %v", err)
 	}
 	if err := c.deletePods(); err != nil {
 		return err
 	}
 	return nil
+}
+
+// deleteReplicaPods asks for the deletion of all database pods which do not hold a leader role, without waiting for any
+// of them, and returns them
+func (c *Cluster) deleteReplicaPods() ([]v1.Pod, error) {
+	pods, err := c.listPodsOfType(TYPE_POSTGRESQL)
+	if err != nil {
+		return nil, err
+	}
+
+	replicas := []v1.Pod{}
+	for _, pod := range pods {
+		switch PostgresRole(pod.Labels[c.OpConfig.PodRoleLabel]) {
+		case Master, Leader, StandbyLeader, "primary":
+			continue
+		}
+		c.logger.Infof("deleting replica pod %q before the primary is stopped", pod.Name)
+		err := c.KubeClient.Pods(pod.Namespace).Delete(context.TODO(), pod.Name, c.deleteOptions)
+		if err != nil && !errors.IsNotFound(err) {
+			return nil, fmt.Errorf("could not delete pod %q: %v", pod.Name, err)
+		}
+		replicas = append(replicas, pod)
+	}
+	return replicas, nil
+}
+
+// waitForPodsGone waits until none of the given pods exists any more. A pod of the same name with another UID is a new one.
+func (c *Cluster) waitForPodsGone(pods []v1.Pod) error {
+	if len(pods) == 0 {
+		return nil
+	}
+	return retryutil.Retry(c.OpConfig.ResourceCheckInterval, c.OpConfig.PodDeletionWaitTimeout,
+		func() (bool, error) {
+			for _, pod := range pods {
+				current, err := c.KubeClient.Pods(pod.Namespace).Get(context.TODO(), pod.Name, metav1.GetOptions{})
+				if errors.IsNotFound(err) {
+					continue
+				}
+				if err != nil {
+					return false, err
+				}
+				if current.UID == pod.UID {
+					return false, nil
+				}
+			}
+			return true, nil
+		})
 }
 
 func (c *Cluster) getPod0() (*v1.Pod, error) {

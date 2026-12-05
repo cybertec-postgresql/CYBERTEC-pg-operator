@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,10 +12,14 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	fakecpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/generated/clientset/versioned/fake"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/config"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/constants"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/k8sutil"
@@ -155,4 +160,73 @@ func TestDiscardReplicaVolumesWaitsForTheReplicaPods(t *testing.T) {
 
 	assert.ErrorContains(t, c.discardReplicaVolumes(), "waiting for the replica pods to stop")
 	assert.Equal(t, int32(1), *c.Statefulset.Spec.Replicas)
+}
+
+// the primary has to be stopped after the replicas: otherwise one of them takes over during the shutdown
+func TestStopClusterStopsThePrimaryLast(t *testing.T) {
+	ctx := context.TODO()
+	clientSet := fake.NewSimpleClientset()
+	client := k8sutil.KubernetesClient{
+		PodsGetter:         clientSet.CoreV1(),
+		StatefulSetsGetter: clientSet.AppsV1(),
+	}
+	c := New(Config{OpConfig: config.Config{
+		Resources: config.Resources{
+			ClusterLabels:          map[string]string{"application": "cpo"},
+			ClusterNameLabel:       "cluster-name",
+			PodRoleLabel:           "spilo-role",
+			ResourceCheckInterval:  time.Millisecond,
+			ResourceCheckTimeout:   time.Second,
+			PodDeletionWaitTimeout: time.Second,
+		},
+	}}, client, cpov1.Postgresql{}, logger, eventRecorder)
+	c.Name, c.Namespace = "acid-test", restoreTestNamespace
+
+	three := int32(3)
+	sts, err := clientSet.AppsV1().StatefulSets(restoreTestNamespace).Create(ctx,
+		&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: c.Name}, Spec: appsv1.StatefulSetSpec{Replicas: &three}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	c.Statefulset = sts
+
+	// the primary is not the first pod
+	for name, role := range map[string]string{"acid-test-0": "replica", "acid-test-1": "master", "acid-test-2": ""} {
+		pod := restoreTestPod(c, name, role)
+		pod.Labels["member.cpo.opensource.cybertec.at/type"] = string(TYPE_POSTGRESQL)
+		_, err = clientSet.CoreV1().Pods(restoreTestNamespace).Create(ctx, pod, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+
+	var mu sync.Mutex
+	steps := []string{}
+	done := make(chan struct{})
+	defer close(done)
+	clientSet.PrependReactor("*", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if action.GetVerb() == "patch" && action.GetResource().Resource == "statefulsets" {
+			steps = append(steps, "scale down")
+		}
+		if del, ok := action.(k8stesting.DeleteAction); ok && action.GetResource().Resource == "pods" {
+			steps = append(steps, del.GetName())
+			name := spec.NamespacedName{Namespace: restoreTestNamespace, Name: del.GetName()}
+			// what the pod informer would report
+			go func() {
+				for {
+					select {
+					case <-done:
+						return
+					case <-time.After(time.Millisecond):
+						_ = c.processPodEvent(PodEvent{PodName: types.NamespacedName(name), EventType: PodEventDelete}, false)
+					}
+				}
+			}()
+		}
+		return false, nil, nil
+	})
+
+	require.NoError(t, c.stopCluster())
+
+	require.Len(t, steps, 4)
+	assert.ElementsMatch(t, []string{"acid-test-0", "acid-test-2"}, steps[:2], "the replicas are deleted first")
+	assert.Equal(t, []string{"scale down", "acid-test-1"}, steps[2:], "the primary is deleted last")
 }

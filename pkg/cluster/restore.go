@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	spc "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/constants"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/retryutil"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -19,6 +21,8 @@ import (
 
 const (
 	restoreSpecAnnotation = "InProgressRestoreSpec"
+	// restoreEnableKey of the restore configmap tells the restore init container whether to restore
+	restoreEnableKey = "restore_enable"
 )
 
 /*
@@ -31,8 +35,10 @@ conditions of previous steps.
     restore configmap, currently active restore ID is in configmap.Data.restore_id.
   - primary pod ready - Restore of primary has succeeded, there is a primary running on a new timeline with restored
     database contents.
-  - replica count matches spec and all replicas are ready - Replicas have also been restored to desired state and are
-    running.
+  - configmap.Data.restore_enable is false - The volumes of the other pods, which hold the data from before the restore,
+    have been removed.
+  - replica count matches spec and all replicas are ready - Replicas have been created anew from the restored primary
+    and are running.
   - Postgresql.Status.RestoreID == Restore.ID - Restore is successfully completed.
 */
 func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
@@ -56,6 +62,20 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 	}
 	if currentRestoreId == "" {
 		return fmt.Errorf("BUG: restore id should not be empty")
+	}
+
+	if c.RestoreCM == nil {
+		// An event queued while a restore was running carries the status from before the restore completed. Running
+		// the restore a second time would discard everything written since, so ask for the current status.
+		completed, err := c.restoreCompleted(currentRestoreId)
+		if err != nil {
+			return fmt.Errorf("could not check whether restore %s has been completed: %v", currentRestoreId, err)
+		}
+		if completed {
+			c.logger.Infof("restore job %s has been completed already, ignoring an outdated request", currentRestoreId)
+			c.Status.RestoreID = currentRestoreId
+			return nil
+		}
 	}
 
 	c.logger.Infof("Running restore job %s", currentRestoreId)
@@ -116,16 +136,33 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 	c.logger.Infof("first pod restore has succeeded")
 
 	/*
-		Step 3: Run restore on replica pods, making sure that they don't try to create a new timeline.
-		Restore is assumed to have succeeded when the pod becomes ready.
+		Step 3: Rebuild the replicas from the restored primary.
+
+		Only the first pod is restored. The volumes of the other pods still hold the data from before the restore, which
+		may be ahead of the point the restored timeline branched off. Such a replica can fail to follow the new primary, so
+		the volumes are removed and Patroni creates the replicas anew. The restore is disabled in the configmap before that, the restore init container of the new pods
+		must not do anything.
 	*/
+	if c.RestoreCM.Data[restoreEnableKey] != "false" {
+		if err := c.discardReplicaVolumes(); err != nil {
+			return fmt.Errorf("could not discard the volumes of the replicas: %v", err)
+		}
+		if err := c.disableRestoreInConfigMap(); err != nil {
+			return fmt.Errorf("could not disable the restore for the replicas: %v", err)
+		}
+	}
 
 	if !PointerEqualsValue(c.GetStatefulSet().Spec.Replicas, spec.Spec.NumberOfInstances) {
 		c.logger.Infof("scaling cluster back up to full size")
-		c.setStatefulSetReplicaCount(int(spec.Spec.NumberOfInstances))
+		if err := c.setStatefulSetReplicaCount(int(spec.Spec.NumberOfInstances)); err != nil {
+			return fmt.Errorf("unable to scale up stateful set after restore: %s", err)
+		}
 	}
 
-	c.waitForAllPodsLabelReady()
+	if err := c.waitForInstancesReady(int(spec.Spec.NumberOfInstances)); err != nil {
+		// the restore stays in progress, the next sync continues here
+		return fmt.Errorf("error when waiting for the replicas after restore, retry will wait again: %v", err)
+	}
 	c.logger.Infof("All replicas have been restored")
 
 	/*
@@ -146,6 +183,100 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 	c.logger.Infof("Restore successfully completed")
 
 	return nil
+}
+
+// restoreCompleted tells from the stored manifest whether the restore has been recorded as completed
+func (c *Cluster) restoreCompleted(restoreId string) (bool, error) {
+	current, err := c.KubeClient.PostgresqlsGetter.Postgresqls(c.Namespace).Get(context.TODO(), c.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	return current.Status.RestoreID == restoreId, nil
+}
+
+// discardReplicaVolumes removes the volume claims of all pods but the first one. The statefulset must not run any of
+// these pods, the claims are created anew from the volume claim templates when it is scaled up again.
+func (c *Cluster) discardReplicaVolumes() error {
+	sts := c.GetStatefulSet()
+	if sts == nil {
+		return fmt.Errorf("statefulset is not known")
+	}
+	if sts.Spec.Replicas == nil || *sts.Spec.Replicas > 1 {
+		if err := c.setStatefulSetReplicaCount(1); err != nil {
+			return fmt.Errorf("unable to scale down stateful set: %v", err)
+		}
+		return fmt.Errorf("waiting for the replica pods to stop")
+	}
+
+	templates := make([]string, 0, len(sts.Spec.VolumeClaimTemplates))
+	for _, template := range sts.Spec.VolumeClaimTemplates {
+		templates = append(templates, regexp.QuoteMeta(template.Name))
+	}
+	if len(templates) == 0 {
+		return nil
+	}
+	// <template>-<statefulset>-<ordinal> with an ordinal above 0
+	replicaClaim := regexp.MustCompile(fmt.Sprintf("^(%s)-%s-[1-9][0-9]*$", strings.Join(templates, "|"), regexp.QuoteMeta(sts.Name)))
+
+	return retryutil.Retry(c.OpConfig.ResourceCheckInterval, c.OpConfig.ResourceCheckTimeout,
+		func() (bool, error) {
+			claims, err := c.KubeClient.PersistentVolumeClaims(c.Namespace).List(context.TODO(), metav1.ListOptions{})
+			if err != nil {
+				return false, fmt.Errorf("could not list persistent volume claims: %v", err)
+			}
+			remaining := 0
+			for _, claim := range claims.Items {
+				if !replicaClaim.MatchString(claim.Name) {
+					continue
+				}
+				remaining++
+				if claim.DeletionTimestamp != nil {
+					continue
+				}
+				c.logger.Infof("deleting persistent volume claim %q, it holds the data from before the restore", claim.Name)
+				err := c.KubeClient.PersistentVolumeClaims(c.Namespace).Delete(context.TODO(), claim.Name, metav1.DeleteOptions{})
+				if err != nil && !errors.IsNotFound(err) {
+					return false, fmt.Errorf("could not delete persistent volume claim %q: %v", claim.Name, err)
+				}
+			}
+			// a claim that is still being deleted would be picked up by the new pod
+			return remaining == 0, nil
+		})
+}
+
+func (c *Cluster) disableRestoreInConfigMap() error {
+	patch := []byte(fmt.Sprintf(`{"data":{%q:"false"}}`, restoreEnableKey))
+	cm, err := c.KubeClient.ConfigMaps(c.Namespace).Patch(
+		context.TODO(), c.getPgbackrestRestoreConfigmapName(), types.MergePatchType, patch, metav1.PatchOptions{})
+	if err != nil {
+		return err
+	}
+	c.RestoreCM = cm
+	return nil
+}
+
+// waitForInstancesReady waits until the pods of all instances exist, are ready and have a role. Counting the pods that
+// exist is not enough right after scaling up, the statefulset has not created them yet.
+func (c *Cluster) waitForInstancesReady(instances int) error {
+	return retryutil.Retry(c.OpConfig.ResourceCheckInterval, c.OpConfig.ResourceCheckTimeout,
+		func() (bool, error) {
+			pods, err := c.listPods()
+			if err != nil {
+				return false, err
+			}
+			ready := map[string]bool{}
+			for i := range pods {
+				if postgresPodIsReady(&pods[i]) && pods[i].Labels[c.OpConfig.PodRoleLabel] != "" {
+					ready[pods[i].Name] = true
+				}
+			}
+			for i := 0; i < instances; i++ {
+				if !ready[fmt.Sprintf("%s-%d", c.statefulSetName(), i)] {
+					return false, nil
+				}
+			}
+			return true, nil
+		})
 }
 
 func PointerEqualsValue[T comparable](ptr *T, v T) bool {
@@ -194,7 +325,7 @@ func (c *Cluster) configMapLabels() map[string]string {
 
 func (c *Cluster) generatePgbackrestRestoreConfigmap(restore *cpov1.Restore) (*v1.ConfigMap, error) {
 	data := make(map[string]string)
-	data["restore_enable"] = "true"
+	data[restoreEnableKey] = "true"
 	data["restore_id"] = restore.ID
 
 	optionsArray := make([]string, 0)
@@ -257,15 +388,74 @@ func (c *Cluster) setStatefulSetReplicaCount(n int) error {
 	return err
 }
 
+// stopCluster stops all database pods, the primary last. A replica which is still running when the primary goes away
+// takes over and starts a new timeline behind the point that is going to be restored. A restore along that timeline
+// leaves a timeline history which is not in ascending order, and replicas created from a backup taken after the target
+// can then neither start nor be rewound ("requested timeline N is not a child of this server's history").
 func (c *Cluster) stopCluster() error {
 	c.logger.Infof("Making sure all database pods have been stopped")
+	// before the statefulset is scaled down: it removes the pod with the highest ordinal first, whatever its role
+	replicas, err := c.deleteReplicaPods()
+	if err != nil {
+		return err
+	}
 	if err := c.setStatefulSetReplicaCount(0); err != nil {
 		return err
+	}
+	if err := c.waitForPodsGone(replicas); err != nil {
+		return fmt.Errorf("replicas have not stopped: %v", err)
 	}
 	if err := c.deletePods(); err != nil {
 		return err
 	}
 	return nil
+}
+
+// deleteReplicaPods asks for the deletion of all database pods which do not hold a leader role, without waiting for any
+// of them, and returns them
+func (c *Cluster) deleteReplicaPods() ([]v1.Pod, error) {
+	pods, err := c.listPodsOfType(TYPE_POSTGRESQL)
+	if err != nil {
+		return nil, err
+	}
+
+	replicas := []v1.Pod{}
+	for _, pod := range pods {
+		switch PostgresRole(pod.Labels[c.OpConfig.PodRoleLabel]) {
+		case Master, Leader, StandbyLeader, "primary":
+			continue
+		}
+		c.logger.Infof("deleting replica pod %q before the primary is stopped", pod.Name)
+		err := c.KubeClient.Pods(pod.Namespace).Delete(context.TODO(), pod.Name, c.deleteOptions)
+		if err != nil && !errors.IsNotFound(err) {
+			return nil, fmt.Errorf("could not delete pod %q: %v", pod.Name, err)
+		}
+		replicas = append(replicas, pod)
+	}
+	return replicas, nil
+}
+
+// waitForPodsGone waits until none of the given pods exists any more. A pod of the same name with another UID is a new one.
+func (c *Cluster) waitForPodsGone(pods []v1.Pod) error {
+	if len(pods) == 0 {
+		return nil
+	}
+	return retryutil.Retry(c.OpConfig.ResourceCheckInterval, c.OpConfig.PodDeletionWaitTimeout,
+		func() (bool, error) {
+			for _, pod := range pods {
+				current, err := c.KubeClient.Pods(pod.Namespace).Get(context.TODO(), pod.Name, metav1.GetOptions{})
+				if errors.IsNotFound(err) {
+					continue
+				}
+				if err != nil {
+					return false, err
+				}
+				if current.UID == pod.UID {
+					return false, nil
+				}
+			}
+			return true, nil
+		})
 }
 
 func (c *Cluster) getPod0() (*v1.Pod, error) {

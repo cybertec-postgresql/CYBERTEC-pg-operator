@@ -20,6 +20,8 @@ As we have already provided the operator with all the information relating to th
 
 {{< hint type=Info >}}To ensure that the operator does not repeat an already done restore, the defined object `id` in the restore section is saved by the operator, so the value of this `id` must be changed for a new restore.{{< /hint >}}
 
+{{< hint type=info >}}An in-place restore runs on the first pod only. Once it has succeeded, the operator removes the volume claims of all other pods and the replicas are created anew from the restored primary. The cluster stays in the status `Restoring` until all instances are ready, which takes longer for large databases.{{< /hint >}}
+
 #### Details for a Backup restore
 With this information, we define a fixed Backup from `repo1` and that pgBackRest should stop at the end of the Backup
 ```

@@ -200,11 +200,11 @@ configKubernetes:
   # sharing unix socket of PostgreSQL (`pg_socket`) with the sidecars
   share_pgsocket_with_sidecars: false
   # set user and group for the spilo container (required to run Spilo as non-root process)
-  # spilo_runasuser: 101
-  # spilo_runasgroup: 103
+  # run_as_user: 101
+  # run_as_group: 103
 
   # group ID with write-access to volumes (required to run Spilo as non-root process)
-  # spilo_fsgroup: 103
+  # fs_group: 103
   
   # whether the containers should run with readonly_root_filesystem
   container_readonly_root_filesystem: true

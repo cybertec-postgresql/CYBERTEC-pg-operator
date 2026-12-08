@@ -63,6 +63,10 @@ type KubernetesMetaConfiguration struct {
 	SpiloPrivileged                        bool                         `json:"spilo_privileged,omitempty"`
 	SpiloAllowPrivilegeEscalation          *bool                        `json:"spilo_allow_privilege_escalation,omitempty"`
 	ReadOnlyRootFilesystem                 *bool                        `json:"container_readonly_root_filesystem" default:"false"`
+	RunAsUser                              *int64                       `json:"run_as_user,omitempty"`
+	RunAsGroup                             *int64                       `json:"run_as_group,omitempty"`
+	FSGroup                                *int64                       `json:"fs_group,omitempty"`
+	// deprecated: spilo_runasuser, spilo_runasgroup, spilo_fsgroup
 	SpiloRunAsUser                         *int64                       `json:"spilo_runasuser,omitempty"`
 	SpiloRunAsGroup                        *int64                       `json:"spilo_runasgroup,omitempty"`
 	SpiloFSGroup                           *int64                       `json:"spilo_fsgroup,omitempty"`

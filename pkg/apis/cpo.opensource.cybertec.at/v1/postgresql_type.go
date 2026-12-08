@@ -39,6 +39,11 @@ type PostgresSpec struct {
 	// deprecated field storing cluster name without teamId prefix
 	ClusterName string `json:"-"`
 
+	RunAsUser  *int64 `json:"runAsUser,omitempty"`
+	RunAsGroup *int64 `json:"runAsGroup,omitempty"`
+	FSGroup    *int64 `json:"fsGroup,omitempty"`
+
+	// deprecated, use runAsUser, runAsGroup and fsGroup
 	SpiloRunAsUser  *int64 `json:"spiloRunAsUser,omitempty"`
 	SpiloRunAsGroup *int64 `json:"spiloRunAsGroup,omitempty"`
 	SpiloFSGroup    *int64 `json:"spiloFSGroup,omitempty"`

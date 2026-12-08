@@ -972,6 +972,15 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 							},
 						},
 					},
+					"runAsUser": {
+						Type: "integer",
+					},
+					"runAsGroup": {
+						Type: "integer",
+					},
+					"fsGroup": {
+						Type: "integer",
+					},
 					"spiloRunAsUser": {
 						Type: "integer",
 					},
@@ -2025,6 +2034,15 @@ var OperatorConfigCRDResourceValidation = apiextv1.CustomResourceValidation{
 							},
 							"share_pgsocket_with_sidecars": {
 								Type: "boolean",
+							},
+							"run_as_user": {
+								Type: "integer",
+							},
+							"run_as_group": {
+								Type: "integer",
+							},
+							"fs_group": {
+								Type: "integer",
 							},
 							"spilo_runasuser": {
 								Type: "integer",

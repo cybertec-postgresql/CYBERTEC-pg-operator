@@ -334,6 +334,12 @@ spec:
                   spilo_allow_privilege_escalation:
                     type: boolean
                     default: true
+                  run_as_user:
+                    type: integer
+                  run_as_group:
+                    type: integer
+                  fs_group:
+                    type: integer
                   spilo_runasuser:
                     type: integer
                   spilo_runasgroup:

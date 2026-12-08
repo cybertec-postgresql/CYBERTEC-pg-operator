@@ -1192,15 +1192,15 @@ active MITM attacks. In this section we show how to specify a custom TLS
 certificate which is mounted in the database pods via a K8s Secret.
 
 Before applying these changes, in k8s the operator must also be configured with
-the `spilo_fsgroup` set to the GID matching the postgres user group. If you
+the `fs_group` set to the GID matching the postgres user group. If you
 don't know the value, use `103` which is the GID from the default Spilo image
-(`spilo_fsgroup=103` in the cluster request spec).
+(`fsGroup: 103` in the cluster request spec).
 
 OpenShift allocates the users and groups dynamically (based on scc), and their
 range is different in every namespace. Due to this dynamic behaviour, it's not
 trivial to know at deploy time the uid/gid of the user in the cluster.
-Therefore, instead of using a global `spilo_fsgroup` setting in operator
-configuration or use the `spiloFSGroup` field per Postgres cluster manifest.
+Therefore, instead of using a global `fs_group` setting in operator
+configuration or use the `fsGroup` field per Postgres cluster manifest.
 
 For testing purposes, you can generate a self-signed certificate with openssl:
 ```sh

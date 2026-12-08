@@ -639,6 +639,12 @@ spec:
                 items:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+              runAsUser:
+                type: integer
+              runAsGroup:
+                type: integer
+              fsGroup:
+                type: integer
               spiloRunAsUser:
                 type: integer
               spiloRunAsGroup:

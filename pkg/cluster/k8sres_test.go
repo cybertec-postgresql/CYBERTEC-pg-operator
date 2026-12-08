@@ -1395,9 +1395,9 @@ func TestNodeAffinity(t *testing.T) {
 					ReplicationUsername: replicationUserName,
 				},
 				Resources: config.Resources{
-					SpiloRunAsUser:  &spiloRunAsUser,
-					SpiloRunAsGroup: &spiloRunAsGroup,
-					SpiloFSGroup:    &spiloFSGroup,
+					RunAsUser:  &spiloRunAsUser,
+					RunAsGroup: &spiloRunAsGroup,
+					FSGroup:    &spiloFSGroup,
 				},
 			},
 		}, k8sutil.KubernetesClient{}, cpov1.Postgresql{}, logger, eventRecorder)
@@ -1645,9 +1645,9 @@ func TestTLS(t *testing.T) {
 					ReplicationUsername: replicationUserName,
 				},
 				Resources: config.Resources{
-					SpiloRunAsUser:  &spiloRunAsUser,
-					SpiloRunAsGroup: &spiloRunAsGroup,
-					SpiloFSGroup:    &spiloFSGroup,
+					RunAsUser:  &spiloRunAsUser,
+					RunAsGroup: &spiloRunAsGroup,
+					FSGroup:    &spiloFSGroup,
 				},
 			},
 		}, client, pg, logger, eventRecorder)

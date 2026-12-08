@@ -342,6 +342,12 @@ spec:
                   container_readonly_root_filesystem:
                     type: boolean
                     default: false
+                  run_as_user:
+                    type: integer
+                  run_as_group:
+                    type: integer
+                  fs_group:
+                    type: integer
                   spilo_runasuser:
                     type: integer
                   spilo_runasgroup:

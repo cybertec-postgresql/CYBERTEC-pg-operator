@@ -8,6 +8,7 @@ import (
 
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/config"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -65,6 +66,7 @@ func TestControllerOwnershipOnPostgresql(t *testing.T) {
 }
 
 func TestMergeDeprecatedPostgreSQLSpecParameters(t *testing.T) {
+	uid, gid := int64(101), int64(103)
 	tests := []struct {
 		name  string
 		in    *cpov1.PostgresSpec
@@ -83,6 +85,18 @@ func TestMergeDeprecatedPostgreSQLSpecParameters(t *testing.T) {
 			&cpov1.PostgresSpec{UseLoadBalancer: &True, EnableMasterLoadBalancer: &False},
 			&cpov1.PostgresSpec{UseLoadBalancer: nil, EnableMasterLoadBalancer: &False},
 			"New parameters should remain unchanged when both old and new are present",
+		},
+		{
+			"Check that deprecated security context fields propagate to the new ones",
+			&cpov1.PostgresSpec{SpiloRunAsUser: &uid, SpiloFSGroup: &gid},
+			&cpov1.PostgresSpec{RunAsUser: &uid, FSGroup: &gid},
+			"New security context fields should be set from the deprecated ones",
+		},
+		{
+			"Check that new security context fields win over deprecated ones",
+			&cpov1.PostgresSpec{SpiloFSGroup: &uid, FSGroup: &gid},
+			&cpov1.PostgresSpec{FSGroup: &gid},
+			"New security context fields should win",
 		},
 	}
 	for _, tt := range tests {
@@ -175,5 +189,22 @@ func TestMeetsClusterDeleteAnnotations(t *testing.T) {
 				t.Errorf("Expected error %q, got: %v", tt.error, err)
 			}
 		}
+	}
+}
+
+func TestMergeDeprecatedSecurityContext(t *testing.T) {
+	old, cur := int64(101), int64(103)
+	c := *postgresqlTestController
+	c.opConfig = &config.Config{}
+	c.opConfig.Resources.SpiloFSGroup = &old
+	c.opConfig.Resources.SpiloRunAsUser = &old
+	c.opConfig.Resources.RunAsUser = &cur
+	c.mergeDeprecatedSecurityContext()
+
+	if r := c.opConfig.Resources; r.FSGroup == nil || *r.FSGroup != old {
+		t.Errorf("fs_group should be taken from spilo_fsgroup")
+	}
+	if r := c.opConfig.Resources; r.RunAsUser == nil || *r.RunAsUser != cur {
+		t.Errorf("run_as_user should win over spilo_runasuser")
 	}
 }

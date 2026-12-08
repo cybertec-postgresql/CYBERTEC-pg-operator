@@ -53,9 +53,9 @@ weight: 331
 | [resources](#resources)        | map     | true      | CPU & Memory (Limit & Request) definition for the Postgres container |
 | ServiceAnnotations             | map     | false     | A map of key value pairs that gets attached as annotations to each Service created for the database. |
 | [sidecars](#sidecars)          | array   | false     | Enables the definition of custom sidecars |
-| spiloFSGroup                   | int     | false    |  the Persistent Volumes for the Spilo pods in the StatefulSet will be owned and writable by the group ID specified. This will override the spilo_fsgroup operator parameter |
-| spiloRunAsGroup                | int     | false     | sets the group ID which should be used in the container to run the process. |
-| spiloRunAsUser                 | int     | false     | Sets the user ID which should be used in the container to run the process. This must be set to run the container without root. |
+| fsGroup                        | int     | false    |  the Persistent Volumes for the Spilo pods in the StatefulSet will be owned and writable by the group ID specified. This will override the fs_group operator parameter |
+| runAsGroup                | int     | false     | sets the group ID which should be used in the container to run the process. |
+| runAsUser                 | int     | false     | Sets the user ID which should be used in the container to run the process. This must be set to run the container without root. |
 | [standby](#standby)            | map     | false     | Enables the creation of a standby cluster at the time of the creation of a new cluster |
 | [streams](#streams)            | array   | false     | Enables change data capture streams for defined database tables |
 | [tde](#tde)                    | map     | false     | Enables TDE and allows you to define options such as key bits. |

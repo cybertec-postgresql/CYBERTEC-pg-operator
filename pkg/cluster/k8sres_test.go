@@ -1395,9 +1395,9 @@ func TestNodeAffinity(t *testing.T) {
 					ReplicationUsername: replicationUserName,
 				},
 				Resources: config.Resources{
-					SpiloRunAsUser:  &spiloRunAsUser,
-					SpiloRunAsGroup: &spiloRunAsGroup,
-					SpiloFSGroup:    &spiloFSGroup,
+					RunAsUser:  &spiloRunAsUser,
+					RunAsGroup: &spiloRunAsGroup,
+					FSGroup:    &spiloFSGroup,
 				},
 			},
 		}, k8sutil.KubernetesClient{}, cpov1.Postgresql{}, logger, eventRecorder)
@@ -1645,9 +1645,9 @@ func TestTLS(t *testing.T) {
 					ReplicationUsername: replicationUserName,
 				},
 				Resources: config.Resources{
-					SpiloRunAsUser:  &spiloRunAsUser,
-					SpiloRunAsGroup: &spiloRunAsGroup,
-					SpiloFSGroup:    &spiloFSGroup,
+					RunAsUser:  &spiloRunAsUser,
+					RunAsGroup: &spiloRunAsGroup,
+					FSGroup:    &spiloFSGroup,
 				},
 			},
 		}, client, pg, logger, eventRecorder)
@@ -3235,5 +3235,58 @@ func TestCapabilitiesRemainCanonicalAfterAPIRoundTrip(t *testing.T) {
 		if !reflect.DeepEqual(want, &persisted) {
 			t.Fatalf("capabilities changed after API serialization: %#v -> %#v", want, persisted)
 		}
+	}
+}
+
+func TestRepoHostSecurityContext(t *testing.T) {
+	opUser, opGroup, opFS := int64(101), int64(103), int64(103)
+	specUser, specGroup, specFS := int64(201), int64(203), int64(204)
+
+	tests := []struct {
+		subTest string
+		res     config.Resources
+		spec    cpov1.PostgresSpec
+		user    *int64
+		group   *int64
+		fs      *int64
+	}{
+		{"nothing set", config.Resources{}, cpov1.PostgresSpec{}, nil, nil, nil},
+		{
+			"operator config only",
+			config.Resources{RunAsUser: &opUser, RunAsGroup: &opGroup, FSGroup: &opFS},
+			cpov1.PostgresSpec{}, &opUser, &opGroup, &opFS,
+		},
+		{
+			"spec overrides operator config",
+			config.Resources{RunAsUser: &opUser, RunAsGroup: &opGroup, FSGroup: &opFS},
+			cpov1.PostgresSpec{RunAsUser: &specUser, RunAsGroup: &specGroup, FSGroup: &specFS},
+			&specUser, &specGroup, &specFS,
+		},
+	}
+
+	for _, tt := range tests {
+		tt.res.DefaultCPURequest = "300m"
+		tt.res.DefaultCPULimit = "300m"
+		tt.res.DefaultMemoryRequest = "300Mi"
+		tt.res.DefaultMemoryLimit = "300Mi"
+
+		cluster := New(
+			Config{OpConfig: config.Config{Resources: tt.res}},
+			k8sutil.KubernetesClient{}, cpov1.Postgresql{}, logger, eventRecorder)
+
+		spec := tt.spec
+		spec.Volume = cpov1.Volume{Size: "1G"}
+		spec.Backup = &cpov1.Backup{Pgbackrest: &cpov1.Pgbackrest{Image: "pgbackrest:test"}}
+		cluster.Spec = spec
+
+		sts, err := cluster.generateRepoHostStatefulSet(&spec)
+		if !assert.NoError(t, err, tt.subTest) {
+			continue
+		}
+
+		sc := sts.Spec.Template.Spec.SecurityContext
+		assert.Equal(t, tt.user, sc.RunAsUser, "%s: runAsUser", tt.subTest)
+		assert.Equal(t, tt.group, sc.RunAsGroup, "%s: runAsGroup", tt.subTest)
+		assert.Equal(t, tt.fs, sc.FSGroup, "%s: fsGroup", tt.subTest)
 	}
 }

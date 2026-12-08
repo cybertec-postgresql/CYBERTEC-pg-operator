@@ -982,13 +982,16 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 						Type: "integer",
 					},
 					"spiloRunAsUser": {
-						Type: "integer",
+						Type:        "integer",
+						Description: "Deprecated, use runAsUser instead",
 					},
 					"spiloRunAsGroup": {
-						Type: "integer",
+						Type:        "integer",
+						Description: "Deprecated, use runAsGroup instead",
 					},
 					"spiloFSGroup": {
-						Type: "integer",
+						Type:        "integer",
+						Description: "Deprecated, use fsGroup instead",
 					},
 					"seccompProfile": {
 						Description: "The seccomp options to use by the containers in this pod.",
@@ -2045,13 +2048,16 @@ var OperatorConfigCRDResourceValidation = apiextv1.CustomResourceValidation{
 								Type: "integer",
 							},
 							"spilo_runasuser": {
-								Type: "integer",
+								Type:        "integer",
+								Description: "Deprecated, use run_as_user instead",
 							},
 							"spilo_runasgroup": {
-								Type: "integer",
+								Type:        "integer",
+								Description: "Deprecated, use run_as_group instead",
 							},
 							"spilo_fsgroup": {
-								Type: "integer",
+								Type:        "integer",
+								Description: "Deprecated, use fs_group instead",
 							},
 							"spilo_privileged": {
 								Type: "boolean",

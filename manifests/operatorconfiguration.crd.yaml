@@ -342,10 +342,13 @@ spec:
                     type: integer
                   spilo_runasuser:
                     type: integer
+                    description: "Deprecated, use run_as_user instead"
                   spilo_runasgroup:
                     type: integer
+                    description: "Deprecated, use run_as_group instead"
                   spilo_fsgroup:
                     type: integer
+                    description: "Deprecated, use fs_group instead"
                   spilo_privileged:
                     type: boolean
                     default: false

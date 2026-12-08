@@ -175,6 +175,7 @@ cluster:
   #        defaultUsers: false
 
   enableShmVolume: true
+  #  (spiloRunAsUser, spiloRunAsGroup and spiloFSGroup are deprecated)
   #  runAsUser: 101
   #  runAsGroup: 103
   #  fsGroup: 103

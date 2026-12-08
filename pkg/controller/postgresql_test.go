@@ -194,7 +194,7 @@ func TestMeetsClusterDeleteAnnotations(t *testing.T) {
 
 func TestMergeDeprecatedSecurityContext(t *testing.T) {
 	old, cur := int64(101), int64(103)
-	c := *postgresqlTestController
+	c := newPostgresqlTestController()
 	c.opConfig = &config.Config{}
 	c.opConfig.Resources.SpiloFSGroup = &old
 	c.opConfig.Resources.SpiloRunAsUser = &old

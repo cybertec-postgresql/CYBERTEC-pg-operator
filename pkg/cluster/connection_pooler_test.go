@@ -1013,7 +1013,7 @@ func TestPoolerTLS(t *testing.T) {
 					DefaultMemoryRequest: "300Mi",
 					DefaultMemoryLimit:   "300Mi",
 					PodRoleLabel:         "member.cpo.opensource.cybertec.at/role",
-					FSGroup:         &spiloFSGroup,
+					FSGroup:              &spiloFSGroup,
 				},
 				ConnectionPooler: config.ConnectionPooler{
 					ConnectionPoolerDefaultCPURequest:    "100m",

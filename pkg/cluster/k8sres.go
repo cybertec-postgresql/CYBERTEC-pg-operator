@@ -1914,8 +1914,17 @@ func (c *Cluster) generateRepoHostStatefulSet(spec *cpov1.PostgresSpec) (*appsv1
 
 	// determine the User, Group and FSGroup for the spilo pod
 	effectiveRunAsUser := c.OpConfig.Resources.RunAsUser
+	if spec.RunAsUser != nil {
+		effectiveRunAsUser = spec.RunAsUser
+	}
 	effectiveRunAsGroup := c.OpConfig.Resources.RunAsGroup
+	if spec.RunAsGroup != nil {
+		effectiveRunAsGroup = spec.RunAsGroup
+	}
 	effectiveFSGroup := c.OpConfig.Resources.FSGroup
+	if spec.FSGroup != nil {
+		effectiveFSGroup = spec.FSGroup
+	}
 	effectiveSeccompProfileType := spec.SeccompProfile
 	effectiveDockerImage := c.Spec.Backup.Pgbackrest.Image
 

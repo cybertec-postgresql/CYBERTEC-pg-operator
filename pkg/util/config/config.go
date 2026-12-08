@@ -30,9 +30,12 @@ type Resources struct {
 	PodLabelWaitTimeout           time.Duration       `name:"pod_label_wait_timeout" default:"10m"`
 	PodDeletionWaitTimeout        time.Duration       `name:"pod_deletion_wait_timeout" default:"10m"`
 	PodTerminateGracePeriod       time.Duration       `name:"pod_terminate_grace_period" default:"5m"`
-	SpiloRunAsUser                *int64              `name:"spilo_runasuser"`
-	SpiloRunAsGroup               *int64              `name:"spilo_runasgroup"`
-	SpiloFSGroup                  *int64              `name:"spilo_fsgroup"`
+	RunAsUser                     *int64              `name:"run_as_user"`
+	RunAsGroup                    *int64              `name:"run_as_group"`
+	FSGroup                       *int64              `name:"fs_group"`
+	SpiloRunAsUser                *int64              `name:"spilo_runasuser"`  // deprecated, use run_as_user
+	SpiloRunAsGroup               *int64              `name:"spilo_runasgroup"` // deprecated, use run_as_group
+	SpiloFSGroup                  *int64              `name:"spilo_fsgroup"`    // deprecated, use fs_group
 	PodPriorityClassName          string              `name:"pod_priority_class_name"`
 	ClusterDomain                 string              `name:"cluster_domain" default:"cluster.local"`
 	SpiloPrivileged               bool                `name:"spilo_privileged" default:"false"`

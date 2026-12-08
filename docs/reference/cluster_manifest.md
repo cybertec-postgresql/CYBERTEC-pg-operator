@@ -68,22 +68,24 @@ These parameters are grouped directly under  the `spec` key in the manifest.
   specifies the scheduling profile for database pods. If no value is provided
   K8s' `default-scheduler` will be used. Optional.
 
-* **spiloRunAsUser**
+* **runAsUser**
   sets the user ID which should be used in the container to run the process.
   This must be set to run the container without root. By default the container
   runs with root. This option only works for Spilo versions >= 1.6-p3.
 
-* **spiloRunAsGroup**
+* **runAsGroup**
   sets the group ID which should be used in the container to run the process.
   This must be set to run the container without root. By default the container
   runs with root. This option only works for Spilo versions >= 1.6-p3.
 
-* **spiloFSGroup**
+* **fsGroup**
   the Persistent Volumes for the Spilo pods in the StatefulSet will be owned and
-  writable by the group ID specified. This will override the **spilo_fsgroup**
+  writable by the group ID specified. This will override the **fs_group**
   operator parameter. This is required to run Spilo as a non-root process, but
   requires a custom Spilo image. Note the FSGroup of a Pod cannot be changed
   without recreating a new Pod. Optional.
+  The old names `spiloRunAsUser`, `spiloRunAsGroup` and `spiloFSGroup` are
+  deprecated. The new field wins if both are set.
 
 * **enableMasterLoadBalancer**
   boolean flag to override the operator defaults (set by the
@@ -547,7 +549,7 @@ for both master and replica pooler services (if `enableReplicaConnectionPooler`
 ## Custom TLS certificates
 
 Those parameters are grouped under the `tls` top-level key. Note, you have to
-define `spiloFSGroup` in the Postgres cluster manifest or `spilo_fsgroup` in
+define `fsGroup` in the Postgres cluster manifest or `fs_group` in
 the global configuration before adding the `tls` section'.
 
 * **secretName**

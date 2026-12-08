@@ -443,21 +443,23 @@ configuration they are grouped under the `kubernetes` key.
   that should be assigned to the Postgres pods. The priority class itself must
   be defined in advance. Default is empty (use the default priority class).
 
-* **spilo_runasuser**
+* **run_as_user**
   sets the user ID which should be used in the container to run the process.
   This must be set to run the container without root. By default the container
   runs with root. This option only works for Spilo versions >= 1.6-p3.
 
-* **spilo_runasgroup**
+* **run_as_group**
   sets the group ID which should be used in the container to run the process.
   This must be set to run the container without root. By default the container
   runs with root. This option only works for Spilo versions >= 1.6-p3.
 
-* **spilo_fsgroup**
+* **fs_group**
   the Persistent Volumes for the Spilo pods in the StatefulSet will be owned and
   writable by the group ID specified. This is required to run Spilo as a
   non-root process, but requires a custom Spilo image. Note the FSGroup of a Pod
   cannot be changed without recreating a new Pod.
+  The old names `spilo_runasuser`, `spilo_runasgroup` and `spilo_fsgroup` are
+  deprecated. The new parameter wins if both are set.
 
 * **spilo_privileged**
   whether the Spilo container should run in privileged mode. Privileged mode is

@@ -381,6 +381,16 @@ func (c *Controller) warnOnDeprecatedPostgreSQLSpecParameters(spec *cpov1.Postgr
 		deprecate("replicaLoadBalancer", "enableReplicaLoadBalancer")
 	}
 
+	if spec.SpiloRunAsUser != nil {
+		deprecate("spiloRunAsUser", "runAsUser")
+	}
+	if spec.SpiloRunAsGroup != nil {
+		deprecate("spiloRunAsGroup", "runAsGroup")
+	}
+	if spec.SpiloFSGroup != nil {
+		deprecate("spiloFSGroup", "fsGroup")
+	}
+
 	if len(spec.MaintenanceWindows) > 0 {
 		noeffect("maintenanceWindows", "Not implemented.")
 	}
@@ -408,6 +418,20 @@ func (c *Controller) mergeDeprecatedPostgreSQLSpecParameters(spec *cpov1.Postgre
 	}
 	spec.ReplicaLoadBalancer = nil
 	spec.UseLoadBalancer = nil
+
+	// new fields win over the deprecated ones
+	if spec.RunAsUser == nil {
+		spec.RunAsUser = spec.SpiloRunAsUser
+	}
+	if spec.RunAsGroup == nil {
+		spec.RunAsGroup = spec.SpiloRunAsGroup
+	}
+	if spec.FSGroup == nil {
+		spec.FSGroup = spec.SpiloFSGroup
+	}
+	spec.SpiloRunAsUser = nil
+	spec.SpiloRunAsGroup = nil
+	spec.SpiloFSGroup = nil
 
 	return spec
 }

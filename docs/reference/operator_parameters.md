@@ -103,6 +103,32 @@ Those are top-level keys, containing both leaf keys and groups.
   Patroni native Kubernetes support is used. The default is empty (use
   Kubernetes-native DCS).
 
+* **postgres_tls_ca_file**
+  Path to a PEM CA bundle in the operator container. Leave it empty to keep
+  PostgreSQL connections at `sslmode=require` and Patroni requests on HTTP.
+  Setting a path enables `sslmode=verify-full` for the operator's PostgreSQL
+  connections. Patroni uses HTTPS when the target Pod also declares
+  `restapi.certfile` in `SPILO_CONFIGURATION`. If that configuration is present
+  but unreadable, the operator reports an error for that Pod.
+
+  The PostgreSQL and Patroni certificates must include
+  `<cluster>.<namespace>.svc.<domain>` in their DNS Subject Alternative Names
+  (SANs). The operator connects to Patroni by Pod IP and verifies the certificate
+  against this service name.
+
+  For Helm, set `postgresTLSCASecretName` to an existing Secret in the operator
+  namespace. Put the PEM bundle in its `ca.crt` key. The chart mounts the Secret
+  as a directory and sets the operator configuration path. This bundle is shared
+  by all clusters managed by the operator. On an existing Helm installation
+  using `OperatorConfiguration`, update the CRD before setting the chart value.
+  See [Upgrading the operator](../administrator.md#upgrading-the-operator).
+
+  To rotate the CA, first update `ca.crt` with both the old and new CAs. Once
+  Kubernetes has projected the updated Secret, rotate the server certificates,
+  then remove the old CA from the bundle. Patroni reloads the bundle when it
+  changes, and new PostgreSQL connections read it from disk. If a reload fails,
+  the Patroni client logs a warning and keeps using its last valid bundle.
+
 * **kubernetes_use_configmaps**
   Select if setup uses endpoints (default), or configmaps to manage leader when
   DCS is kubernetes (not etcd or similar). In OpenShift it is not possible to

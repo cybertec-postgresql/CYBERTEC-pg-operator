@@ -47,25 +47,23 @@ type Interface interface {
 type Patroni struct {
 	httpClient httpclient.HTTPClient
 	logger     *logrus.Entry
+	verifyTLS  bool
 }
 
-// New create patroni
-func New(logger *logrus.Entry, client httpclient.HTTPClient) *Patroni {
+// New creates a Patroni client.
+func New(logger *logrus.Entry, client httpclient.HTTPClient, serverName, caFile string) *Patroni {
 	if client == nil {
-
-		client = &http.Client{
-			Timeout: timeout,
-		}
-
+		client = newVerifiedHTTPClient(logger, serverName, caFile)
 	}
 
 	return &Patroni{
 		logger:     logger,
 		httpClient: client,
+		verifyTLS:  caFile != "",
 	}
 }
 
-func apiURL(masterPod *v1.Pod) (string, error) {
+func (p *Patroni) apiURL(masterPod *v1.Pod) (string, error) {
 	ip := net.ParseIP(masterPod.Status.PodIP)
 	if ip == nil {
 		return "", fmt.Errorf("%s is not a valid IP", masterPod.Status.PodIP)
@@ -77,7 +75,17 @@ func apiURL(masterPod *v1.Pod) (string, error) {
 			return "", fmt.Errorf("%s is not a valid IPv4/IPv6 address", masterPod.Status.PodIP)
 		}
 	}
-	return fmt.Sprintf("http://%s", net.JoinHostPort(ip.String(), strconv.Itoa(ApiPort))), nil
+	scheme := "http"
+	if p.verifyTLS {
+		hasCertificate, err := podDeclaresAPICertificate(masterPod)
+		if err != nil {
+			return "", err
+		}
+		if hasCertificate {
+			scheme = "https"
+		}
+	}
+	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(ip.String(), strconv.Itoa(ApiPort))), nil
 }
 
 func (p *Patroni) httpPostOrPatch(method string, url string, body *bytes.Buffer) (err error) {
@@ -144,7 +152,7 @@ func (p *Patroni) Switchover(master *v1.Pod, candidate string) error {
 	if err != nil {
 		return fmt.Errorf("could not encode json: %v", err)
 	}
-	apiURLString, err := apiURL(master)
+	apiURLString, err := p.apiURL(master)
 	if err != nil {
 		return err
 	}
@@ -160,7 +168,7 @@ func (p *Patroni) SetPostgresParameters(server *v1.Pod, parameters map[string]st
 	if err != nil {
 		return fmt.Errorf("could not encode json: %v", err)
 	}
-	apiURLString, err := apiURL(server)
+	apiURLString, err := p.apiURL(server)
 	if err != nil {
 		return err
 	}
@@ -179,7 +187,7 @@ func (p *Patroni) SetConfig(server *v1.Pod, config map[string]interface{}) error
 	if err != nil {
 		return fmt.Errorf("could not encode json: %v", err)
 	}
-	apiURLString, err := apiURL(server)
+	apiURLString, err := p.apiURL(server)
 	if err != nil {
 		return err
 	}
@@ -237,7 +245,7 @@ func (p *Patroni) GetConfig(server *v1.Pod) (cpov1.Patroni, map[string]string, e
 		patroniConfig cpov1.Patroni
 		pgConfig      map[string]interface{}
 	)
-	apiURLString, err := apiURL(server)
+	apiURLString, err := p.apiURL(server)
 	if err != nil {
 		return patroniConfig, nil, err
 	}
@@ -275,7 +283,7 @@ func (p *Patroni) Restart(server *v1.Pod) error {
 	if err != nil {
 		return fmt.Errorf("could not encode json: %v", err)
 	}
-	apiURLString, err := apiURL(server)
+	apiURLString, err := p.apiURL(server)
 	if err != nil {
 		return err
 	}
@@ -290,7 +298,7 @@ func (p *Patroni) Restart(server *v1.Pod) error {
 // GetClusterMembers read cluster data from patroni API
 func (p *Patroni) GetClusterMembers(server *v1.Pod) ([]ClusterMember, error) {
 
-	apiURLString, err := apiURL(server)
+	apiURLString, err := p.apiURL(server)
 	if err != nil {
 		return []ClusterMember{}, err
 	}
@@ -311,7 +319,7 @@ func (p *Patroni) GetClusterMembers(server *v1.Pod) ([]ClusterMember, error) {
 // GetMemberData read member data from patroni API
 func (p *Patroni) GetMemberData(server *v1.Pod) (MemberData, error) {
 
-	apiURLString, err := apiURL(server)
+	apiURLString, err := p.apiURL(server)
 	if err != nil {
 		return MemberData{}, err
 	}
@@ -331,7 +339,7 @@ func (p *Patroni) GetMemberData(server *v1.Pod) (MemberData, error) {
 
 // Call leader-Endpoint (expecting statuscode 200 or 503)
 func (p *Patroni) IsLeader(server *v1.Pod) (bool, error) {
-	apiURLString, err := apiURL(server)
+	apiURLString, err := p.apiURL(server)
 	if err != nil {
 		return false, err
 	}

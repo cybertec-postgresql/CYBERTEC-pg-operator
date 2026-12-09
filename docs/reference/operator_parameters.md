@@ -126,7 +126,8 @@ Those are top-level keys, containing both leaf keys and groups.
   To rotate the CA, first update `ca.crt` with both the old and new CAs. Once
   Kubernetes has projected the updated Secret, rotate the server certificates,
   then remove the old CA from the bundle. Patroni reloads the bundle when it
-  changes, and new PostgreSQL connections read it from disk.
+  changes, and new PostgreSQL connections read it from disk. If a reload fails,
+  the Patroni client logs a warning and keeps using its last valid bundle.
 
 * **kubernetes_use_configmaps**
   Select if setup uses endpoints (default), or configmaps to manage leader when

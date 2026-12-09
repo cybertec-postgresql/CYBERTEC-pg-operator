@@ -4,19 +4,22 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"sync"
 
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/constants"
+	"github.com/sirupsen/logrus"
 	v1 "k8s.io/api/core/v1"
 )
 
 // Check the target Pod so HTTP and HTTPS Pods can coexist during a rollout.
 func podDeclaresAPICertificate(pod *v1.Pod) (bool, error) {
 	for _, container := range pod.Spec.Containers {
-		if container.Name != "postgres" {
+		if container.Name != constants.PostgresContainerName {
 			continue
 		}
 
@@ -46,6 +49,7 @@ func podDeclaresAPICertificate(pod *v1.Pod) (bool, error) {
 type patroniTLSTransport struct {
 	caFile     string
 	serverName string
+	logger     *logrus.Entry
 	mu         sync.Mutex
 	caInfo     os.FileInfo
 	transport  *http.Transport
@@ -70,35 +74,45 @@ func (t *patroniTLSTransport) refresh() (*http.Transport, error) {
 	defer t.mu.Unlock()
 
 	if t.serverName == "" {
-		return nil, fmt.Errorf("Patroni TLS requires the cluster server name")
+		return nil, errors.New("patroni TLS requires the cluster server name")
 	}
 
+	if err := t.reloadCA(); err != nil {
+		if t.transport == nil {
+			return nil, err
+		}
+		t.logger.WithError(err).Warn("could not reload Patroni CA, keeping the previous trust bundle")
+	}
+	return t.transport, nil
+}
+
+func (t *patroniTLSTransport) reloadCA() error {
 	info, err := os.Stat(t.caFile)
 	if err != nil {
-		return nil, fmt.Errorf("stat Patroni CA file %q: %w", t.caFile, err)
+		return fmt.Errorf("stat Patroni CA file %q: %w", t.caFile, err)
 	}
 
 	// Secret volumes replace the file when Kubernetes projects a new bundle.
 	if t.caInfo != nil && info.ModTime().Equal(t.caInfo.ModTime()) && info.Size() == t.caInfo.Size() && os.SameFile(info, t.caInfo) {
-		return t.transport, nil
+		return nil
 	}
 
 	file, err := os.Open(t.caFile)
 	if err != nil {
-		return nil, fmt.Errorf("open Patroni CA file %q: %w", t.caFile, err)
+		return fmt.Errorf("open Patroni CA file %q: %w", t.caFile, err)
 	}
 	defer file.Close()
 	info, err = file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("stat open Patroni CA file %q: %w", t.caFile, err)
+		return fmt.Errorf("stat open Patroni CA file %q: %w", t.caFile, err)
 	}
 	ca, err := io.ReadAll(file)
 	if err != nil {
-		return nil, fmt.Errorf("read Patroni CA file %q: %w", t.caFile, err)
+		return fmt.Errorf("read Patroni CA file %q: %w", t.caFile, err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ca) {
-		return nil, fmt.Errorf("no PEM certificates in Patroni CA file %q", t.caFile)
+		return fmt.Errorf("no PEM certificates in Patroni CA file %q", t.caFile)
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -114,15 +128,18 @@ func (t *patroniTLSTransport) refresh() (*http.Transport, error) {
 	}
 	t.caInfo = info
 	t.transport = transport
-	return transport, nil
+	return nil
 }
 
-func newVerifiedHTTPClient(serverName, caFile string) *http.Client {
+func newVerifiedHTTPClient(logger *logrus.Entry, serverName, caFile string) *http.Client {
 	client := &http.Client{Timeout: timeout}
 	if caFile == "" {
 		return client
 	}
-	client.Transport = &patroniTLSTransport{caFile: caFile, serverName: serverName}
+	if logger == nil {
+		logger = logrus.NewEntry(logrus.StandardLogger())
+	}
+	client.Transport = &patroniTLSTransport{caFile: caFile, serverName: serverName, logger: logger}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}

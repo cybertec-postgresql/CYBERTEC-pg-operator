@@ -53,7 +53,7 @@ type Patroni struct {
 // New creates a Patroni client.
 func New(logger *logrus.Entry, client httpclient.HTTPClient, serverName, caFile string) *Patroni {
 	if client == nil {
-		client = newVerifiedHTTPClient(serverName, caFile)
+		client = newVerifiedHTTPClient(logger, serverName, caFile)
 	}
 
 	return &Patroni{

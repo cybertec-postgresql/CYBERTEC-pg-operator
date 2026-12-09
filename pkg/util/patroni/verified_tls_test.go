@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/constants"
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	v1 "k8s.io/api/core/v1"
 )
 
@@ -29,31 +32,31 @@ func TestVerifiedPatroniTransport(t *testing.T) {
 	writeCertificates(t, caFile, server.Certificate().Raw)
 	serverName := server.Certificate().DNSNames[0]
 
-	response, err := newVerifiedHTTPClient(serverName, caFile).Get(server.URL)
+	response, err := newVerifiedHTTPClient(nil, serverName, caFile).Get(server.URL)
 	if err != nil {
 		t.Fatalf("trusted server must succeed: %v", err)
 	}
 	response.Body.Close()
 
-	if _, err := newVerifiedHTTPClient("wrong-server.invalid", caFile).Get(server.URL); err == nil {
+	if _, err := newVerifiedHTTPClient(nil, "wrong-server.invalid", caFile).Get(server.URL); err == nil {
 		t.Fatal("wrong hostname accepted")
 	}
 
 	foreignCA := newPatroniCertificate(t, serverName).Certificate[0]
 	writeCertificates(t, caFile, foreignCA)
-	if _, err := newVerifiedHTTPClient(serverName, caFile).Get(server.URL); err == nil {
+	if _, err := newVerifiedHTTPClient(nil, serverName, caFile).Get(server.URL); err == nil {
 		t.Fatal("untrusted CA accepted")
 	}
 
 	if err := os.WriteFile(caFile, []byte("invalid trust bundle"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newVerifiedHTTPClient(serverName, caFile).Get(server.URL); err == nil {
+	if _, err := newVerifiedHTTPClient(nil, serverName, caFile).Get(server.URL); err == nil {
 		t.Fatal("invalid CA accepted")
 	}
 
 	missingCA := filepath.Join(t.TempDir(), "missing-ca.crt")
-	if _, err := newVerifiedHTTPClient(serverName, missingCA).Get(server.URL); err == nil {
+	if _, err := newVerifiedHTTPClient(nil, serverName, missingCA).Get(server.URL); err == nil {
 		t.Fatal("missing CA accepted")
 	}
 }
@@ -68,11 +71,11 @@ func TestVerifiedPatroniTransportRejectsMissingServerNameAndRedirects(t *testing
 	writeCertificates(t, caFile, redirect.Certificate().Raw)
 	serverName := redirect.Certificate().DNSNames[0]
 
-	if _, err := newVerifiedHTTPClient("", caFile).Get(redirect.URL); err == nil {
+	if _, err := newVerifiedHTTPClient(nil, "", caFile).Get(redirect.URL); err == nil {
 		t.Fatal("missing server name accepted")
 	}
 
-	response, err := newVerifiedHTTPClient(serverName, caFile).Get(redirect.URL)
+	response, err := newVerifiedHTTPClient(nil, serverName, caFile).Get(redirect.URL)
 	if err != nil {
 		t.Fatalf("redirect response failed: %v", err)
 	}
@@ -84,7 +87,7 @@ func TestVerifiedPatroniTransportRejectsMissingServerNameAndRedirects(t *testing
 
 func TestPatroniTransportFollowsTargetPodDeclaration(t *testing.T) {
 	pod := &v1.Pod{
-		Spec:   v1.PodSpec{Containers: []v1.Container{{Name: "postgres"}}},
+		Spec:   v1.PodSpec{Containers: []v1.Container{{Name: constants.PostgresContainerName}}},
 		Status: v1.PodStatus{PodIP: "192.0.2.8"},
 	}
 	certEnv := v1.EnvVar{
@@ -155,7 +158,8 @@ func TestPatroniReloadsRotatedCA(t *testing.T) {
 	oldCA := oldServer.Certificate().Raw
 	newCA := newServer.Certificate().Raw
 	updateBundle(oldCA)
-	client := newVerifiedHTTPClient(serverName, caFile)
+	logger, logHook := logrustest.NewNullLogger()
+	client := newVerifiedHTTPClient(logrus.NewEntry(logger), serverName, caFile)
 	check := func(server *httptest.Server, trusted bool) {
 		t.Helper()
 		response, err := client.Get(server.URL)
@@ -169,6 +173,17 @@ func TestPatroniReloadsRotatedCA(t *testing.T) {
 	check(oldServer, true)
 	check(newServer, false)
 
+	if err := os.Remove(caFile); err != nil {
+		t.Fatal(err)
+	}
+	oldServer.CloseClientConnections()
+	check(oldServer, true)
+	if err := os.WriteFile(caFile, []byte("invalid trust bundle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldServer.CloseClientConnections()
+	check(oldServer, true)
+
 	updateBundle(oldCA, newCA)
 	check(newServer, true)
 	check(oldServer, true)
@@ -176,6 +191,18 @@ func TestPatroniReloadsRotatedCA(t *testing.T) {
 	updateBundle(newCA)
 	check(oldServer, false)
 	check(newServer, true)
+
+	entries := logHook.AllEntries()
+	if len(entries) != 2 {
+		t.Fatalf("expected warnings for both failed reloads, got %v", entries)
+	}
+	for i, want := range []string{"stat Patroni CA file", "no PEM certificates"} {
+		entry := entries[i]
+		err, ok := entry.Data[logrus.ErrorKey].(error)
+		if entry.Level != logrus.WarnLevel || !ok || !strings.Contains(err.Error(), want) {
+			t.Errorf("expected a warning about %q, got %+v", want, entry)
+		}
+	}
 }
 
 func writeCertificates(t *testing.T, path string, certificates ...[]byte) {

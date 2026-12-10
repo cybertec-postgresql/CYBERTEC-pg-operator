@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver"
+	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util"
 	v1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -29,6 +31,9 @@ var VersionMap = map[string]int{
 const (
 	majorVersionUpgradeSuccessAnnotation = "last-major-upgrade-success"
 	majorVersionUpgradeFailureAnnotation = "last-major-upgrade-failure"
+
+	// lastMajorUpgradeLogMaxBytes keeps the ConfigMap under the 1 MiB limit.
+	lastMajorUpgradeLogMaxBytes = 900 * 1024
 )
 
 var errUpgradePrepNotReady = errors.New("cluster not ready for upgrade")
@@ -108,6 +113,75 @@ func (c *Cluster) removeFailuresAnnotation() error {
 		return err
 	}
 	return nil
+}
+
+// persistMajorVersionUpgradeLog stores the complete output of the last
+// in-place major version upgrade. The gateway reads this ConfigMap for the
+// upgrade?log=true endpoint, so the log survives operator and pod restarts.
+func (c *Cluster) persistMajorVersionUpgradeLog(result string, success bool, fromVersion, toVersion int, started, finished time.Time) error {
+	name := c.Name + cpov1.LastMajorUpgradeLogConfigMapSuffix
+
+	status := "failure"
+	if success {
+		status = "success"
+	}
+
+	logValue := strings.ToValidUTF8(result, "\uFFFD")
+	if len(logValue) > lastMajorUpgradeLogMaxBytes {
+		logValue = "[log truncated]\n" + logValue[len(logValue)-lastMajorUpgradeLogMaxBytes:]
+	}
+
+	data := map[string]string{
+		"log":          logValue,
+		"status":       status,
+		"from-version": majorVersionLabel(fromVersion),
+		"to-version":   majorVersionLabel(toVersion),
+		"started-at":   started.Format(time.RFC3339),
+		"finished-at":  finished.Format(time.RFC3339),
+		"upgrade-id":   started.Format("20060102T150405Z"),
+	}
+
+	labels := make(map[string]string, len(c.OpConfig.ClusterLabels)+2)
+	for key, value := range c.OpConfig.ClusterLabels {
+		labels[key] = value
+	}
+	if c.OpConfig.ClusterNameLabel != "" {
+		labels[c.OpConfig.ClusterNameLabel] = c.Name
+	}
+	labels["type"] = "last-major-upgrade"
+
+	configMap := &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: c.Namespace,
+			Labels:    labels,
+		},
+		Data: data,
+	}
+
+	configMaps := c.KubeClient.ConfigMaps(c.Namespace)
+	existing, err := configMaps.Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		if k8serrors.IsNotFound(err) {
+			_, err = configMaps.Create(context.Background(), configMap, metav1.CreateOptions{})
+			return err
+		}
+		return err
+	}
+
+	existing.Data = configMap.Data
+	existing.Labels = configMap.Labels
+	_, err = configMaps.Update(context.Background(), existing, metav1.UpdateOptions{})
+	return err
+}
+
+// majorVersionLabel converts the operator's numeric version (e.g. 150000)
+// into the major version label (e.g. 15).
+func majorVersionLabel(version int) string {
+	if version >= 10000 {
+		return fmt.Sprintf("%d", version/10000)
+	}
+	return fmt.Sprintf("%d", version)
 }
 
 func (c *Cluster) criticalOperationLabel(pods []v1.Pod, value *string) error {
@@ -274,6 +348,7 @@ func (c *Cluster) majorVersionUpgrade() error {
 
 			resultIdCheck = strings.TrimSuffix(resultIdCheck, "\n")
 			var result string
+			upgradeStarted := time.Now().UTC()
 
 			if resultIdCheck != "0" {
 				c.logger.Infof("user id was identified as: %s, hence default user is non-root already", resultIdCheck)
@@ -281,6 +356,17 @@ func (c *Cluster) majorVersionUpgrade() error {
 			} else {
 				c.logger.Infof("user id was identified as: %s, using su to reach the postgres user", resultIdCheck)
 				result, err = c.ExecCommand(podName, "/bin/su", "postgres", "-c", upgradeCommand)
+			}
+			upgradeFinished := time.Now().UTC()
+
+			logResult := result
+			if err != nil && strings.TrimSpace(logResult) == "" {
+				logResult = err.Error()
+			}
+			if logErr := c.persistMajorVersionUpgradeLog(logResult, err == nil, c.currentMajorVersion, desiredVersion, upgradeStarted, upgradeFinished); logErr != nil {
+				c.logger.Warningf("could not persist major version upgrade log: %v", logErr)
+			} else {
+				c.logger.Infof("major version upgrade log stored in configmap %s", c.Name+cpov1.LastMajorUpgradeLogConfigMapSuffix)
 			}
 
 			if err != nil {
@@ -304,7 +390,7 @@ func (c *Cluster) majorVersionUpgrade() error {
 			}
 
 			c.annotatePostgresResource(isUpgradeSuccess)
-			c.logger.Infof("upgrade action triggered and command completed: %s", result[:100])
+			c.logger.Infof("upgrade action triggered and command completed; full log stored in configmap %s", c.Name+cpov1.LastMajorUpgradeLogConfigMapSuffix)
 			c.eventRecorder.Eventf(c.GetReference(), v1.EventTypeNormal, "Major Version Upgrade", "major version upgrade from version %d to version %d was successfully completed.", c.currentMajorVersion, desiredVersion)
 		}
 	}

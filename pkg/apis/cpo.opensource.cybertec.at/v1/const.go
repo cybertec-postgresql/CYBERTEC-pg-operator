@@ -21,6 +21,10 @@ const (
 	serviceNameRegexString = `^[a-z]([-a-z0-9]*[a-z0-9])?$`
 )
 
+// LastMajorUpgradeLogConfigMapSuffix is appended to the cluster name to form
+// the ConfigMap that stores the last in-place major version upgrade log.
+const LastMajorUpgradeLogConfigMapSuffix = "-last-major-upgrade"
+
 // LifecyclePhase describes the desired lifecycle state of a Postgres cluster.
 type LifecyclePhase string
 

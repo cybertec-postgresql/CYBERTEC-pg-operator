@@ -1,0 +1,82 @@
+package cluster
+
+import (
+	"context"
+	"errors"
+	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
+	"github.com/sirupsen/logrus"
+	app "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	kt "k8s.io/client-go/testing"
+	"testing"
+	"time"
+)
+
+func TestRestoreCompletionErrors(t *testing.T) {
+	for _, mode := range []string{"patchFailed", "listFailed"} {
+		t.Run(mode, func(t *testing.T) { checkRestore(t, mode) })
+	}
+}
+func checkRestore(t *testing.T, mode string) {
+	t.Helper()
+	ctx := context.Background()
+	client, kube := newFakeK8sAnnotationsClient()
+	client.PodsGetter = kube.CoreV1()
+	client.ConfigMapsGetter = kube.CoreV1()
+	c := &Cluster{KubeClient: client, logger: logrus.NewEntry(logrus.New())}
+	c.Name, c.Namespace = "demo", "default"
+	c.OpConfig.ClusterNameLabel = "version"
+	c.OpConfig.PodRoleLabel = "spilo-role"
+	c.OpConfig.ResourceCheckTimeout = time.Second / 10
+	c.OpConfig.ResourceCheckInterval = time.Millisecond
+	one := int32(1)
+	c.Spec.NumberOfInstances = 3
+	if mode == "onlyReplica" {
+		c.Spec.NumberOfInstances = 1
+	}
+	c.Spec.Backup = &cpov1.Backup{Pgbackrest: &cpov1.Pgbackrest{Restore: cpov1.Restore{ID: "42", Repo: "repo1"}}}
+	c.Statefulset = &app.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace}, Spec: app.StatefulSetSpec{Replicas: &one}}
+	if _, err := kube.AppsV1().StatefulSets(c.Namespace).Create(ctx, c.Statefulset, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c.RestoreCM = &core.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: c.getPgbackrestRestoreConfigmapName(), Annotations: map[string]string{restoreSpecAnnotation: `{"id":"42","repo":"repo1"}`}}, Data: map[string]string{"restore_id": "42"}}
+	kube.CoreV1().ConfigMaps(c.Namespace).Create(ctx, c.RestoreCM, metav1.CreateOptions{})
+	pg := client.PostgresqlsGetter.Postgresqls(c.Namespace)
+	if _, err := pg.Create(ctx, &c.Postgresql, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	labels := c.labelsSetWithType(false, TYPE_POSTGRESQL, false)
+	labels["spilo-role"] = "master"
+	if mode == "onlyReplica" {
+		labels["spilo-role"] = "replica"
+	}
+	pod := &core.Pod{ObjectMeta: metav1.ObjectMeta{Name: "demo-0", Labels: labels}, Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: "postgres", Ready: true}}}}
+	kube.CoreV1().Pods(c.Namespace).Create(ctx, pod, metav1.CreateOptions{})
+	calls := 0
+	if mode == "patchFailed" {
+		kube.PrependReactor("patch", "statefulsets", func(kt.Action) (bool, runtime.Object, error) { calls++; return true, nil, errors.New("scale failed") })
+	}
+	if mode == "listFailed" {
+		kube.PrependReactor("list", "pods", func(kt.Action) (bool, runtime.Object, error) {
+			calls++
+			if calls > 1 {
+				return true, nil, errors.New("list failed")
+			}
+			return false, nil, nil
+		})
+	}
+	err := c.processRestore(c.Postgresql.DeepCopy())
+	after, getErr := pg.Get(ctx, c.Name, metav1.GetOptions{})
+
+	if getErr != nil {
+		t.Fatal(getErr)
+	}
+	if (mode == "patchFailed" || mode == "listFailed") && calls == 0 {
+		t.Fatal("failure was not injected")
+	}
+	if err == nil || after.Status.RestoreID != "" || c.RestoreCM == nil {
+		t.Fatalf("expected retryable restore, got err=%v id=%q cm=%v", err, after.Status.RestoreID, c.RestoreCM)
+	}
+}

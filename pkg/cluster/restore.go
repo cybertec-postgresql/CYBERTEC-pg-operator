@@ -122,10 +122,14 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 
 	if !PointerEqualsValue(c.GetStatefulSet().Spec.Replicas, spec.Spec.NumberOfInstances) {
 		c.logger.Infof("scaling cluster back up to full size")
-		c.setStatefulSetReplicaCount(int(spec.Spec.NumberOfInstances))
+		if err := c.setStatefulSetReplicaCount(int(spec.Spec.NumberOfInstances)); err != nil {
+			return fmt.Errorf("scaling restored cluster: %w", err)
+		}
 	}
 
-	c.waitForAllPodsLabelReady()
+	if err := c.waitForAllPodsLabelReady(); err != nil {
+		return fmt.Errorf("waiting for restored pods: %w", err)
+	}
 	c.logger.Infof("All replicas have been restored")
 
 	/*

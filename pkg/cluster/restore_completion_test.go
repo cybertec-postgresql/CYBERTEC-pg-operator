@@ -31,13 +31,16 @@ func checkRestore(t *testing.T, mode string) {
 	c.OpConfig.PodRoleLabel = "spilo-role"
 	c.OpConfig.ResourceCheckTimeout = time.Second / 10
 	c.OpConfig.ResourceCheckInterval = time.Millisecond
-	one := int32(1)
+	replicas := int32(1)
+	if mode == "twoMasters" || mode == "complete" || mode == "unready" || mode == "wrongOrdinal" {
+		replicas = 3
+	}
 	c.Spec.NumberOfInstances = 3
 	if mode == "onlyReplica" {
 		c.Spec.NumberOfInstances = 1
 	}
 	c.Spec.Backup = &cpov1.Backup{Pgbackrest: &cpov1.Pgbackrest{Restore: cpov1.Restore{ID: "42", Repo: "repo1"}}}
-	c.Statefulset = &app.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace}, Spec: app.StatefulSetSpec{Replicas: &one}}
+	c.Statefulset = &app.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace}, Spec: app.StatefulSetSpec{Replicas: &replicas}}
 	if _, err := kube.AppsV1().StatefulSets(c.Namespace).Create(ctx, c.Statefulset, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -49,16 +52,19 @@ func checkRestore(t *testing.T, mode string) {
 	}
 	labels := c.labelsSetWithType(false, TYPE_POSTGRESQL, false)
 	labels["spilo-role"] = "master"
-	if mode == "onlyReplica" {
+	if mode == "onlyReplica" || mode == "beforeScale" {
 		labels["spilo-role"] = "replica"
 	}
 	pod := &core.Pod{ObjectMeta: metav1.ObjectMeta{Name: "demo-0", Labels: labels}, Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: "postgres", Ready: true}}}}
 	kube.CoreV1().Pods(c.Namespace).Create(ctx, pod, metav1.CreateOptions{})
-	if mode == "complete" || mode == "unready" || mode == "wrongOrdinal" {
+	if mode == "twoMasters" || mode == "complete" || mode == "unready" || mode == "wrongOrdinal" {
 		for i, name := range []string{"demo-1", "demo-2"} {
 			replica := pod.DeepCopy()
 			replica.Name = name
 			replica.Labels["spilo-role"] = "replica"
+			if i == 1 && mode == "twoMasters" {
+				replica.Labels["spilo-role"] = "master"
+			}
 			if i == 1 && mode == "wrongOrdinal" {
 				replica.Name = "demo-3"
 			}
@@ -86,6 +92,13 @@ func checkRestore(t *testing.T, mode string) {
 	err := c.processRestore(c.Postgresql.DeepCopy())
 	after, getErr := pg.Get(ctx, c.Name, metav1.GetOptions{})
 
+	if mode == "beforeScale" {
+		for _, action := range kube.Actions() {
+			if action.Matches("patch", "statefulsets") {
+				t.Fatal("scaled up before primary election")
+			}
+		}
+	}
 	if getErr != nil {
 		t.Fatal(getErr)
 	}
@@ -105,6 +118,12 @@ func checkRestore(t *testing.T, mode string) {
 
 func TestRestoreWaitsForAllOrdinals(t *testing.T) {
 	for _, mode := range []string{"complete", "missingReplicas", "unready", "wrongOrdinal"} {
+		t.Run(mode, func(t *testing.T) { checkRestore(t, mode) })
+	}
+}
+
+func TestRestoreRequiresOnePrimary(t *testing.T) {
+	for _, mode := range []string{"beforeScale", "onlyReplica", "twoMasters"} {
 		t.Run(mode, func(t *testing.T) { checkRestore(t, mode) })
 	}
 }

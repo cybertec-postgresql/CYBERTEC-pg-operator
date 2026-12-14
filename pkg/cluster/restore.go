@@ -114,6 +114,13 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 			return fmt.Errorf("error when waiting for pod 0 to become ready, retry will wait again: %s", err)
 		}
 	}
+	// Until scale-up, pod zero must be the primary. On a later retry after
+	// scale-up, a different ordinal may already have taken over.
+	if PointerEqualsValue(c.GetStatefulSet().Spec.Replicas, 1) {
+		if err := c.waitForRestoredPods(1); err != nil {
+			return fmt.Errorf("waiting for restored primary: %w", err)
+		}
+	}
 	c.logger.Infof("first pod restore has succeeded")
 
 	/*
@@ -383,12 +390,16 @@ func (c *Cluster) waitForRestoredPods(want int32) error {
 		if want < 1 || len(pods) != int(want) {
 			return false, nil
 		}
+		masters := 0
 		ready := make(map[string]bool, len(pods))
 		for i := range pods {
 			p := &pods[i]
 			role := p.Labels[c.OpConfig.PodRoleLabel]
 			if p.DeletionTimestamp != nil || !postgresPodIsReady(p) || (role != string(Master) && role != string(Replica)) {
 				return false, nil
+			}
+			if role == string(Master) {
+				masters++
 			}
 			ready[p.Name] = true
 		}
@@ -397,6 +408,6 @@ func (c *Cluster) waitForRestoredPods(want int32) error {
 				return false, nil
 			}
 		}
-		return true, nil
+		return masters == 1, nil
 	})
 }

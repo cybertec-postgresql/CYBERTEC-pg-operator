@@ -21,6 +21,7 @@ import (
 	apipolicyv1 "k8s.io/api/policy/v1"
 	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/typed/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -257,20 +258,6 @@ func SamePDB(cur, new *apipolicyv1.PodDisruptionBudget) (match bool, reason stri
 	return
 }
 
-func getJobImage(cronJob *batchv1.CronJob) string {
-	return cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Image
-}
-
-func getPgVersion(cronJob *batchv1.CronJob) string {
-	envs := cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Env
-	for _, env := range envs {
-		if env.Name == "PG_VERSION" {
-			return env.Value
-		}
-	}
-	return ""
-}
-
 // SameLogicalBackupJob compares Specs of logical backup cron jobs
 func SameLogicalBackupJob(cur, new *batchv1.CronJob) (match bool, reason string) {
 
@@ -279,20 +266,21 @@ func SameLogicalBackupJob(cur, new *batchv1.CronJob) (match bool, reason string)
 			new.Spec.Schedule, cur.Spec.Schedule)
 	}
 
-	newImage := getJobImage(new)
-	curImage := getJobImage(cur)
-	if newImage != curImage {
-		return false, fmt.Sprintf("new job's image %q does not match the current one %q",
-			newImage, curImage)
+	current := cur.Spec.JobTemplate.Spec.Template.Spec.Containers
+	desired := new.Spec.JobTemplate.Spec.Template.Spec.Containers
+	if len(current) == 0 || len(desired) == 0 {
+		return false, "logical backup container missing"
 	}
-
-	newPgVersion := getPgVersion(new)
-	curPgVersion := getPgVersion(cur)
-	if newPgVersion != curPgVersion {
-		return false, fmt.Sprintf("new job's env PG_VERSION %q does not match the current one %q",
-			newPgVersion, curPgVersion)
+	if current[0].Image != desired[0].Image {
+		return false, "logical backup image changed"
 	}
-
+	// These values can include credentials. Never include a diff in the log reason.
+	if !equality.Semantic.DeepEqual(current[0].Env, desired[0].Env) || !equality.Semantic.DeepEqual(current[0].EnvFrom, desired[0].EnvFrom) {
+		return false, "logical backup environment changed"
+	}
+	if !equality.Semantic.DeepEqual(current[0].Resources, desired[0].Resources) {
+		return false, "logical backup resource requirements changed"
+	}
 	return true, ""
 }
 

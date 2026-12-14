@@ -126,4 +126,4 @@ kubectl proxy &
 python3 \
   -m operator_ui \
   --clusters='localhost:8001' \
-  $@
+  "$@"

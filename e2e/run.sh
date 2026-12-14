@@ -29,7 +29,7 @@ function pull_images(){
 function start_kind(){
   echo "Starting kind for e2e tests"
   # avoid interference with previous test runs
-  if [[ $(kind get clusters | grep "^${cluster_name}*") != "" ]]
+  if kind get clusters | grep -Fxq "${cluster_name}"
   then
     kind delete cluster --name ${cluster_name}
   fi
@@ -50,8 +50,9 @@ function set_kind_api_server_ip(){
   echo "Setting up kind API server ip"
   # use the actual kubeconfig to connect to the 'kind' API server
   # but update the IP address of the API server to the one from the Docker 'bridge' network
-  readonly local kind_api_server_port=6443 # well-known in the 'kind' codebase
-  readonly local kind_api_server=$(docker inspect --format "{{ .NetworkSettings.Networks.kind.IPAddress }}:${kind_api_server_port}" "${cluster_name}"-control-plane)
+  local -r kind_api_server_port=6443 # well-known in the 'kind' codebase
+  local kind_api_server
+  kind_api_server=$(docker inspect --format "{{ .NetworkSettings.Networks.kind.IPAddress }}:${kind_api_server_port}" "${cluster_name}"-control-plane)
   sed -i "s/server.*$/server: https:\/\/$kind_api_server/g" "${kubeconfig_path}"
 }
 
@@ -70,7 +71,7 @@ function run_tests(){
   --mount type=bind,source="$(readlink -f tests)",target=/tests \
   --mount type=bind,source="$(readlink -f exec.sh)",target=/exec.sh \
   --mount type=bind,source="$(readlink -f scripts)",target=/scripts \
-  -e OPERATOR_IMAGE="${operator_image}" "${e2e_test_runner_image}" ${E2E_TEST_CASE-} $@
+  -e OPERATOR_IMAGE="${operator_image}" "${e2e_test_runner_image}" ${E2E_TEST_CASE-} "$@"
 }
 
 function cleanup(){
@@ -90,8 +91,8 @@ function main(){
   generate_certificate
 
   shift
-  run_tests $@
+  run_tests "$@"
   exit 0
 }
 
-"$1" $@
+"$1" "$@"

@@ -1213,16 +1213,12 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 
 	}()
 
-	// Ensure the cluster has a leader
-	leaderNotReady := false
-	if err := c.waitForLeader(60 * time.Second); err != nil {
-		c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
+	ready, leaderErr := c.readyForDBSync(&c.Spec)
+	if leaderErr != nil {
+		c.logger.Infof("Postgres not yet ready for writes. Skipping DB sync until next loop: %v", leaderErr)
 		updateFailed = true
-		leaderNotReady = true
 	}
-
-	// Roles and Databases
-	if !leaderNotReady && !userInitFailed && !(c.databaseAccessDisabled() || c.getNumberOfInstances(&c.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress()) {
+	if ready && !userInitFailed {
 		c.logger.Debugf("syncing roles")
 		if err := c.syncRoles(); err != nil {
 			c.logger.Errorf("could not sync roles: %v", err)
@@ -1331,6 +1327,15 @@ func syncResources(a, b *v1.ResourceRequirements) bool {
 	}
 
 	return false
+}
+
+// readyForDBSync waits for a leader only when this pass needs a writable database.
+func (c *Cluster) readyForDBSync(spec *cpov1.PostgresSpec) (bool, error) {
+	if c.databaseAccessDisabled() || c.getNumberOfInstances(spec) <= 0 || spec.StandbyCluster != nil || c.restoreInProgress() {
+		return false, nil
+	}
+	err := c.waitForLeader(60 * time.Second)
+	return err == nil, err
 }
 
 func (c *Cluster) waitForLeader(timeout time.Duration) error {

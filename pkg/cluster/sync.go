@@ -291,16 +291,11 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 		return err
 	}
 
-	// Check if Cluster has an Leader
-	needDBAccess := !(c.databaseAccessDisabled() || c.getNumberOfInstances(&newSpec.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress())
-	leaderNotReady := false
-	if err := c.waitForLeader(60 * time.Second); err != nil {
-		c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
-		leaderNotReady = true
+	ready, leaderErr := c.readyForDBSync(&newSpec.Spec)
+	if leaderErr != nil {
+		c.logger.Infof("Postgres not yet ready for writes. Skipping DB sync until next loop: %v", leaderErr)
 	}
-	// create database objects unless we are running without pods or disabled that feature explicitly
-	if needDBAccess && !leaderNotReady {
-
+	if ready {
 		c.logger.Debug("syncing roles")
 		if err = c.syncRoles(); err != nil {
 			c.logger.Errorf("could not sync roles: %v", err)

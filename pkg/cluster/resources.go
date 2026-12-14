@@ -947,9 +947,8 @@ func (c *Cluster) patchPgbackrestJob(pgbackrestJobSpec *batchv1.CronJob) error {
 func (c *Cluster) deletePgbackrestJob(repo string, name string) (bool, error) {
 	c.setProcessName("deleting pgbackrest backup job")
 	err := c.KubeClient.CronJobsGetter.CronJobs(c.Namespace).Delete(context.TODO(), c.getPgbackrestJobName(repo, name), c.deleteOptions)
-	if !k8sutil.ResourceNotFound(err) {
-		return false, err
+	if k8sutil.ResourceNotFound(err) {
+		return false, nil
 	}
-
-	return err == nil, nil
+	return err == nil, err
 }

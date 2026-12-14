@@ -1810,7 +1810,7 @@ func (c *Cluster) syncPgbackrestJob(forceRemove bool) error {
 			if remove {
 				deleted, err := c.deletePgbackrestJob(rep, schedul)
 				if err != nil {
-					c.logger.Warningf("failed to delete pgbackrest cronjob: %v", err)
+					return fmt.Errorf("deleting pgbackrest cronjob %s: %w", c.getPgbackrestJobName(rep, schedul), err)
 				}
 				if deleted {
 					c.logger.Infof("pgbackrest cronjob for %v %v has been successfully deleted", rep, schedul)

@@ -2,7 +2,9 @@ package cluster
 
 import (
 	"context"
+	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,4 +204,47 @@ func TestPrimaryAddressWaitsForUsableIngress(t *testing.T) {
 	address, err := c.getPrimaryLoadBalancerIp()
 	assert.NoError(t, err)
 	assert.Equal(t, "db.example.org", address)
+}
+
+func TestBackupScheduleNames(t *testing.T) {
+	c := &Cluster{}
+	c.Name = "short"
+	assert.Equal(t, "pgbackrest-short-repo1-full", c.getPgbackrestJobName("repo1", "full"))
+	c.Name = strings.Repeat("a", 35)
+	assert.Equal(t, "pgbackrest-aaaaaaaaaaaaaaaaa-629362afc62c-repo1-full", c.getPgbackrestJobName("repo1", "full"))
+	for _, length := range []int{30, 31, 34, 35, 63} {
+		c.Name = strings.Repeat("a", length)
+		seen := map[string]bool{}
+		for _, repo := range []string{"repo1", "repo2"} {
+			for _, kind := range []string{"full", "incr", "diff"} {
+				name := c.getPgbackrestJobName(repo, kind)
+				assert.LessOrEqual(t, len(name), 52)
+				assert.False(t, seen[name], name)
+				seen[name] = true
+			}
+		}
+	}
+}
+
+func TestLegacyBackupScheduleOwnership(t *testing.T) {
+	client, kube := newFakeK8sAnnotationsClient()
+	client.CronJobsGetter = kube.BatchV1()
+	c := &Cluster{KubeClient: client}
+	c.Name, c.Namespace = strings.Repeat("a", 35), "default"
+	c.OpConfig.ClusterNameLabel = "version"
+	jobs := kube.BatchV1().CronJobs(c.Namespace)
+	repos := []string{"repo1", "repo2"}
+	for i, owner := range []string{c.Name, "other"} {
+		job := &batchv1.CronJob{}
+		job.Name = "pgbackrest-" + c.Name + "-" + repos[i]
+		job.Labels = map[string]string{"version": owner, "member.cpo.opensource.cybertec.at/type": "backup-job"}
+		_, err := jobs.Create(context.Background(), job, metav1.CreateOptions{})
+		assert.NoError(t, err)
+	}
+	assert.NoError(t, c.removeLegacyBackupSchedules(repos, []string{"full"}))
+	list, err := jobs.List(context.Background(), metav1.ListOptions{})
+	assert.NoError(t, err)
+	if assert.Len(t, list.Items, 1) {
+		assert.Equal(t, "other", list.Items[0].Labels["version"])
+	}
 }

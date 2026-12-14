@@ -3,6 +3,7 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -3663,9 +3664,18 @@ func repoNumberFromName(repoName string) int {
 	return repoNumber
 }
 
-// getLogicalBackupJobName returns the name; the job itself may not exists
-func (c *Cluster) getPgbackrestJobName(repoName string, backupType string) (jobName string) {
-	return trimCronjobName(fmt.Sprintf("%s-%s-%s-%s", "pgbackrest", c.clusterName().Name, repoName, backupType))
+// Reserve the full "-repo1-full" suffix within Kubernetes' 52-character CronJob limit.
+// Keep this identical in cluster-gw and cybertec-pg-operator.
+func backupJobPrefix(cluster string) string {
+	if len(cluster) > 30 {
+		digest := sha256.Sum256([]byte(cluster))
+		cluster = fmt.Sprintf("%s-%x", strings.TrimRight(cluster[:17], "-."), digest[:6])
+	}
+	return "pgbackrest-" + cluster + "-"
+}
+
+func (c *Cluster) getPgbackrestJobName(repoName, backupType string) string {
+	return backupJobPrefix(c.Name) + repoName + "-" + backupType
 }
 
 func (c *Cluster) generateMultisiteEnvVars(site string) ([]v1.EnvVar, []cpov1.AdditionalVolume) {

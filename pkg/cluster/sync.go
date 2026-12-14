@@ -1823,6 +1823,35 @@ func (c *Cluster) syncPgbackrestJob(forceRemove bool) error {
 			}
 		}
 	}
+	// Retire old truncated schedules only after their replacements have reconciled.
+	if len(c.Name) > 30 {
+		return c.removeLegacyBackupSchedules(repos, schedules)
+	}
+	return nil
+}
+
+func (c *Cluster) removeLegacyBackupSchedules(repos, schedules []string) error {
+	legacy := map[string]bool{}
+	for _, repo := range repos {
+		for _, kind := range schedules {
+			legacy[trimCronjobName("pgbackrest-"+c.Name+"-"+repo+"-"+kind)] = true
+		}
+	}
+	jobs := c.KubeClient.CronJobsGetter.CronJobs(c.Namespace)
+	list, err := jobs.List(context.TODO(), metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("listing legacy backup schedules: %w", err)
+	}
+	for _, job := range list.Items {
+		// A truncated name alone cannot identify its owner.
+		if !legacy[job.Name] || job.Labels[c.OpConfig.ClusterNameLabel] != c.Name || job.Labels["member.cpo.opensource.cybertec.at/type"] != string(TYPE_BACKUP_JOB) {
+			continue
+		}
+		opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &job.UID}}
+		if err := jobs.Delete(context.TODO(), job.Name, opts); err != nil && !k8sutil.ResourceNotFound(err) {
+			return fmt.Errorf("removing legacy schedule %s: %w", job.Name, err)
+		}
+	}
 	return nil
 }
 

@@ -54,6 +54,22 @@ func checkRestore(t *testing.T, mode string) {
 	}
 	pod := &core.Pod{ObjectMeta: metav1.ObjectMeta{Name: "demo-0", Labels: labels}, Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: "postgres", Ready: true}}}}
 	kube.CoreV1().Pods(c.Namespace).Create(ctx, pod, metav1.CreateOptions{})
+	if mode == "complete" || mode == "unready" || mode == "wrongOrdinal" {
+		for i, name := range []string{"demo-1", "demo-2"} {
+			replica := pod.DeepCopy()
+			replica.Name = name
+			replica.Labels["spilo-role"] = "replica"
+			if i == 1 && mode == "wrongOrdinal" {
+				replica.Name = "demo-3"
+			}
+			if i == 1 && mode == "unready" {
+				replica.Status.ContainerStatuses[0].Ready = false
+			}
+			if _, err := kube.CoreV1().Pods(c.Namespace).Create(ctx, replica, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	calls := 0
 	if mode == "patchFailed" {
 		kube.PrependReactor("patch", "statefulsets", func(kt.Action) (bool, runtime.Object, error) { calls++; return true, nil, errors.New("scale failed") })
@@ -76,7 +92,19 @@ func checkRestore(t *testing.T, mode string) {
 	if (mode == "patchFailed" || mode == "listFailed") && calls == 0 {
 		t.Fatal("failure was not injected")
 	}
+	if mode == "complete" {
+		if err != nil || after.Status.RestoreID != "42" || c.RestoreCM != nil {
+			t.Fatalf("restore did not finish: %v", err)
+		}
+		return
+	}
 	if err == nil || after.Status.RestoreID != "" || c.RestoreCM == nil {
 		t.Fatalf("expected retryable restore, got err=%v id=%q cm=%v", err, after.Status.RestoreID, c.RestoreCM)
+	}
+}
+
+func TestRestoreWaitsForAllOrdinals(t *testing.T) {
+	for _, mode := range []string{"complete", "missingReplicas", "unready", "wrongOrdinal"} {
+		t.Run(mode, func(t *testing.T) { checkRestore(t, mode) })
 	}
 }

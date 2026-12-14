@@ -9,6 +9,7 @@ import (
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	spc "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/constants"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/retryutil"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -127,7 +128,7 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 		}
 	}
 
-	if err := c.waitForAllPodsLabelReady(); err != nil {
+	if err := c.waitForRestoredPods(spec.Spec.NumberOfInstances); err != nil {
 		return fmt.Errorf("waiting for restored pods: %w", err)
 	}
 	c.logger.Infof("All replicas have been restored")
@@ -370,4 +371,32 @@ func (c *Cluster) refreshRestoreConfigMap() error {
 	}
 	c.RestoreCM = cm
 	return nil
+}
+
+// StatefulSet scaling is asynchronous. Check every requested ordinal in one snapshot.
+func (c *Cluster) waitForRestoredPods(want int32) error {
+	return retryutil.Retry(c.OpConfig.ResourceCheckInterval, c.OpConfig.ResourceCheckTimeout, func() (bool, error) {
+		pods, err := c.listPodsOfType(TYPE_POSTGRESQL)
+		if err != nil {
+			return false, err
+		}
+		if want < 1 || len(pods) != int(want) {
+			return false, nil
+		}
+		ready := make(map[string]bool, len(pods))
+		for i := range pods {
+			p := &pods[i]
+			role := p.Labels[c.OpConfig.PodRoleLabel]
+			if p.DeletionTimestamp != nil || !postgresPodIsReady(p) || (role != string(Master) && role != string(Replica)) {
+				return false, nil
+			}
+			ready[p.Name] = true
+		}
+		for i := int32(0); i < want; i++ {
+			if !ready[fmt.Sprintf("%s-%d", c.Name, i)] {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
 }

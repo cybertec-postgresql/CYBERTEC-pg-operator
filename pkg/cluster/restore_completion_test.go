@@ -31,8 +31,9 @@ func checkRestore(t *testing.T, mode string) {
 	c.OpConfig.PodRoleLabel = "spilo-role"
 	c.OpConfig.ResourceCheckTimeout = time.Second / 10
 	c.OpConfig.ResourceCheckInterval = time.Millisecond
+	cleanup := mode == "deleteFailed" || mode == "disableFailed" || mode == "legacy"
 	replicas := int32(1)
-	if mode == "twoMasters" || mode == "complete" || mode == "unready" || mode == "wrongOrdinal" {
+	if cleanup || mode == "twoMasters" || mode == "complete" || mode == "unready" || mode == "wrongOrdinal" {
 		replicas = 3
 	}
 	c.Spec.NumberOfInstances = 3
@@ -44,7 +45,7 @@ func checkRestore(t *testing.T, mode string) {
 	if _, err := kube.AppsV1().StatefulSets(c.Namespace).Create(ctx, c.Statefulset, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	c.RestoreCM = &core.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: c.getPgbackrestRestoreConfigmapName(), Annotations: map[string]string{restoreSpecAnnotation: `{"id":"42","repo":"repo1"}`}}, Data: map[string]string{"restore_id": "42"}}
+	c.RestoreCM = &core.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: c.getPgbackrestRestoreConfigmapName(), Annotations: map[string]string{restoreSpecAnnotation: `{"id":"42","repo":"repo1"}`}}, Data: map[string]string{"restore_id": "42", "restore_enable": "true", "restore_command": "--repo=1"}}
 	kube.CoreV1().ConfigMaps(c.Namespace).Create(ctx, c.RestoreCM, metav1.CreateOptions{})
 	pg := client.PostgresqlsGetter.Postgresqls(c.Namespace)
 	if _, err := pg.Create(ctx, &c.Postgresql, metav1.CreateOptions{}); err != nil {
@@ -57,7 +58,7 @@ func checkRestore(t *testing.T, mode string) {
 	}
 	pod := &core.Pod{ObjectMeta: metav1.ObjectMeta{Name: "demo-0", Labels: labels}, Status: core.PodStatus{ContainerStatuses: []core.ContainerStatus{{Name: "postgres", Ready: true}}}}
 	kube.CoreV1().Pods(c.Namespace).Create(ctx, pod, metav1.CreateOptions{})
-	if mode == "twoMasters" || mode == "complete" || mode == "unready" || mode == "wrongOrdinal" {
+	if cleanup || mode == "twoMasters" || mode == "complete" || mode == "unready" || mode == "wrongOrdinal" {
 		for i, name := range []string{"demo-1", "demo-2"} {
 			replica := pod.DeepCopy()
 			replica.Name = name
@@ -89,9 +90,47 @@ func checkRestore(t *testing.T, mode string) {
 			return false, nil, nil
 		})
 	}
+	if mode == "legacy" {
+		c.Status.RestoreID = "42"
+		if err := c.refreshRestoreConfigMap(); err != nil || c.RestoreCM != nil {
+			t.Fatalf("legacy cleanup: %v", err)
+		}
+		return
+	}
+	if cleanup {
+		verb := "delete"
+		if mode == "disableFailed" {
+			verb = "update"
+		}
+		kube.PrependReactor(verb, "configmaps", func(kt.Action) (bool, runtime.Object, error) {
+			calls++
+			if calls == 1 {
+				return true, nil, errors.New("temporary cleanup error")
+			}
+			return false, nil, nil
+		})
+	}
 	err := c.processRestore(c.Postgresql.DeepCopy())
 	after, getErr := pg.Get(ctx, c.Name, metav1.GetOptions{})
 
+	if mode == "deleteFailed" {
+		if err == nil || getErr != nil || after.Status.RestoreID != "42" {
+			t.Fatalf("expected recorded completion with cleanup pending: %v, %v", err, getErr)
+		}
+		saved, e := kube.CoreV1().ConfigMaps(c.Namespace).Get(ctx, c.getPgbackrestRestoreConfigmapName(), metav1.GetOptions{})
+		if e != nil || saved.Data["restore_enable"] != "false" || saved.Data["restore_command"] != "" || saved.Annotations[restoreCleanupAnnotation] != "42" {
+			t.Fatalf("restore still armed: %v", e)
+		}
+		c.RestoreCM = nil
+		c.setSpec(after)
+		if e := c.refreshRestoreConfigMap(); e != nil || c.RestoreCM != nil || calls != 2 {
+			t.Fatalf("cleanup retry failed: %v, attempts %d", e, calls)
+		}
+		return
+	}
+	if mode == "disableFailed" && calls != 1 {
+		t.Fatal("did not attempt durable disable")
+	}
 	if mode == "beforeScale" {
 		for _, action := range kube.Actions() {
 			if action.Matches("patch", "statefulsets") {
@@ -124,6 +163,12 @@ func TestRestoreWaitsForAllOrdinals(t *testing.T) {
 
 func TestRestoreRequiresOnePrimary(t *testing.T) {
 	for _, mode := range []string{"beforeScale", "onlyReplica", "twoMasters"} {
+		t.Run(mode, func(t *testing.T) { checkRestore(t, mode) })
+	}
+}
+
+func TestRestoreDisarmsBeforeCompletionAndRetriesCleanup(t *testing.T) {
+	for _, mode := range []string{"disableFailed", "deleteFailed", "legacy"} {
 		t.Run(mode, func(t *testing.T) { checkRestore(t, mode) })
 	}
 }

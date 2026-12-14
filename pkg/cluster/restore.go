@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	restoreSpecAnnotation = "InProgressRestoreSpec"
+	restoreCleanupAnnotation = "cpo.opensource.cybertec.at/restore-cleanup"
+	restoreSpecAnnotation    = "InProgressRestoreSpec"
 )
 
 /*
@@ -59,6 +60,9 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 		return fmt.Errorf("BUG: restore id should not be empty")
 	}
 
+	if cm := c.RestoreCM; cm != nil && cm.Data["restore_id"] == currentRestoreId && (cm.Annotations[restoreCleanupAnnotation] == currentRestoreId || c.Status.RestoreID == currentRestoreId) {
+		return c.finishRestore(currentRestoreId)
+	}
 	c.logger.Infof("Running restore job %s", currentRestoreId)
 
 	var restore *cpov1.Restore
@@ -140,23 +144,48 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 	}
 	c.logger.Infof("All replicas have been restored")
 
-	/*
-		Step 4: Restore completed, cleanup.
-	*/
-	spec, err = c.KubeClient.SetCRDRestoreStatus(c.clusterName(), currentRestoreId)
-	if err != nil {
-		return fmt.Errorf("error recording restore crd status: %s", err)
-	}
+	// Record a durable cleanup phase before reporting completion. The init
+	// container must never see an enabled restore after the status advances.
+	return c.finishRestore(currentRestoreId)
+}
 
-	err = c.deletePgbackrestRestoreConfig()
-	if err != nil {
-		return fmt.Errorf("error removing restore configuration: %s", err)
+// finishRestore resumes without scaling down or running the restore again.
+// The disabled ConfigMap survives a crash between the status write and delete.
+func (c *Cluster) finishRestore(id string) error {
+	cm := c.RestoreCM
+	if cm == nil || id == "" || cm.Data["restore_id"] != id {
+		return fmt.Errorf("restore configuration changed before cleanup")
+	}
+	if cm.Annotations[restoreCleanupAnnotation] != id || cm.Data["restore_enable"] != "false" {
+		next := cm.DeepCopy()
+		if next.Annotations == nil {
+			next.Annotations = map[string]string{}
+		}
+		next.Annotations[restoreCleanupAnnotation] = id
+		next.Data["restore_enable"] = "false"
+		delete(next.Data, "restore_command")
+		updated, err := c.KubeClient.ConfigMaps(c.Namespace).Update(context.TODO(), next, metav1.UpdateOptions{})
+		if err != nil {
+			return fmt.Errorf("disabling restore before completion: %w", err)
+		}
+		c.RestoreCM = updated
+		cm = updated
+	}
+	if c.Status.RestoreID != id {
+		spec, err := c.KubeClient.SetCRDRestoreStatus(c.clusterName(), id)
+		if err != nil {
+			return fmt.Errorf("error recording restore crd status: %w", err)
+		}
+		c.setSpec(spec)
+	}
+	// A different request can replace the ConfigMap before a delayed retry.
+	opts := c.deleteOptions
+	opts.Preconditions = &metav1.Preconditions{UID: &cm.UID, ResourceVersion: &cm.ResourceVersion}
+	if err := c.KubeClient.ConfigMaps(c.Namespace).Delete(context.TODO(), cm.Name, opts); err != nil && !errors.IsNotFound(err) {
+		return fmt.Errorf("error removing restore configuration: %w", err)
 	}
 	c.RestoreCM = nil
-
-	c.Postgresql = *spec
 	c.logger.Infof("Restore successfully completed")
-
 	return nil
 }
 
@@ -377,6 +406,11 @@ func (c *Cluster) refreshRestoreConfigMap() error {
 		return err
 	}
 	c.RestoreCM = cm
+	// The ordinary restore loop skips IDs already acknowledged in status.
+	// Retry their cleanup here, including enabled ConfigMaps left by older versions.
+	if id := cm.Data["restore_id"]; id != "" && c.Status.RestoreID == id {
+		return c.finishRestore(id)
+	}
 	return nil
 }
 

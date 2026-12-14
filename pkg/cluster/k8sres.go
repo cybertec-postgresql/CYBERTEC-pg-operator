@@ -1566,7 +1566,17 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 	}
 
 	if c.multisiteEnabled() {
-		multisiteEnvVars, multisiteVolumes := c.generateMultisiteEnvVars()
+		// Recheck on every reconciliation, including updates after initial creation.
+		site, err := c.getPrimaryLoadBalancerIp()
+		if c.getNumberOfInstances(spec) > 0 {
+			if err != nil {
+				return nil, fmt.Errorf("reading primary load balancer address: %w", err)
+			}
+			if site == "" {
+				return nil, fmt.Errorf("primary load balancer address is pending")
+			}
+		}
+		multisiteEnvVars, multisiteVolumes := c.generateMultisiteEnvVars(site)
 		spiloEnvVars = appendEnvVars(spiloEnvVars, multisiteEnvVars...)
 		additionalVolumes = append(additionalVolumes, multisiteVolumes...)
 	}
@@ -3658,12 +3668,7 @@ func (c *Cluster) getPgbackrestJobName(repoName string, backupType string) (jobN
 	return trimCronjobName(fmt.Sprintf("%s-%s-%s-%s", "pgbackrest", c.clusterName().Name, repoName, backupType))
 }
 
-func (c *Cluster) generateMultisiteEnvVars() ([]v1.EnvVar, []cpov1.AdditionalVolume) {
-	site, err := c.getPrimaryLoadBalancerIp()
-	if err != nil {
-		c.logger.Errorf("Error getting primary load balancer IP for %s: %s", c.Name, err)
-		site = ""
-	}
+func (c *Cluster) generateMultisiteEnvVars(site string) ([]v1.EnvVar, []cpov1.AdditionalVolume) {
 	clsConf := c.Spec.Multisite
 	if clsConf == nil {
 		clsConf = new(cpov1.Multisite)

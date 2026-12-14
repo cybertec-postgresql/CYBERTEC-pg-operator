@@ -501,33 +501,23 @@ func (c *Cluster) waitStatefulsetPodsReady() error {
 func (c *Cluster) waitForPrimaryLoadBalancerIp() error {
 	return retryutil.Retry(c.OpConfig.ResourceCheckInterval, c.OpConfig.ResourceCheckTimeout,
 		func() (bool, error) {
-			name := c.serviceName(Master)
-			svc, err := c.KubeClient.Services(c.Namespace).Get(context.TODO(), name, metav1.GetOptions{})
-			if err != nil {
-				return false, err
-			}
-
-			if svc == nil {
-				return false, fmt.Errorf("primary loadbalancer service is not found")
-			}
-			return len(svc.Status.LoadBalancer.Ingress) > 0, nil
+			address, err := c.getPrimaryLoadBalancerIp()
+			return address != "", err
 		})
 }
 
+// An empty address without an error means the service is still provisioning.
 func (c *Cluster) getPrimaryLoadBalancerIp() (string, error) {
-	name := c.serviceName(Master)
-	svc, err := c.KubeClient.Services(c.Namespace).Get(context.TODO(), name, metav1.GetOptions{})
+	svc, err := c.KubeClient.Services(c.Namespace).Get(context.TODO(), c.serviceName(Master), metav1.GetOptions{})
 	if err != nil {
 		return "", err
 	}
-	if svc == nil {
-		return "", fmt.Errorf("primary loadbalancer service is not found")
+	for _, ingress := range svc.Status.LoadBalancer.Ingress {
+		if address := util.Coalesce(ingress.Hostname, ingress.IP); address != "" {
+			return address, nil
+		}
 	}
-	if len(svc.Status.LoadBalancer.Ingress) == 0 {
-		return "", fmt.Errorf("IP is not assigned")
-	}
-	ingress := svc.Status.LoadBalancer.Ingress[0]
-	return util.Coalesce(ingress.Hostname, ingress.IP), nil
+	return "", nil
 }
 
 // Returns labels used to create or list k8s objects such as pods

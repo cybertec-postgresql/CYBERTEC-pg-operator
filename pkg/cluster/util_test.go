@@ -2,14 +2,16 @@ package cluster
 
 import (
 	"context"
+	v1 "k8s.io/api/core/v1"
 	"testing"
+	"time"
 
-	"github.com/stretchr/testify/assert"
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	fakecpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/generated/clientset/versioned/fake"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/config"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/k8sutil"
+	"github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sFake "k8s.io/client-go/kubernetes/fake"
 )
@@ -178,4 +180,26 @@ func Test_trimCronjobName(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPrimaryAddressWaitsForUsableIngress(t *testing.T) {
+	client, kube := newFakeK8sAnnotationsClient()
+	c := &Cluster{KubeClient: client}
+	c.Name, c.Namespace = "db", "default"
+	c.OpConfig.ResourceCheckInterval = time.Millisecond
+	c.OpConfig.ResourceCheckTimeout = 2 * time.Millisecond
+	assert.Error(t, c.waitForPrimaryLoadBalancerIp())
+	svc := &v1.Service{ObjectMeta: metav1.ObjectMeta{Name: c.Name, Namespace: c.Namespace}}
+	svc.Status.LoadBalancer.Ingress = []v1.LoadBalancerIngress{{}}
+	services := kube.CoreV1().Services(c.Namespace)
+	_, err := services.Create(context.Background(), svc, metav1.CreateOptions{})
+	assert.NoError(t, err)
+	assert.Error(t, c.waitForPrimaryLoadBalancerIp())
+	svc.Status.LoadBalancer.Ingress = append(svc.Status.LoadBalancer.Ingress, v1.LoadBalancerIngress{Hostname: "db.example.org"})
+	_, err = services.UpdateStatus(context.Background(), svc, metav1.UpdateOptions{})
+	assert.NoError(t, err)
+	assert.NoError(t, c.waitForPrimaryLoadBalancerIp())
+	address, err := c.getPrimaryLoadBalancerIp()
+	assert.NoError(t, err)
+	assert.Equal(t, "db.example.org", address)
 }

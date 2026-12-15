@@ -88,6 +88,14 @@ each site, whether primary or standby site, will periodically advertise the exte
 site in etcd. Based on this the standby site can configure the standby cluster mechanism to replicate from primary 
 site.
 
+The operator checks `pg_is_in_recovery()` before reconciling roles, databases
+and prepared schemas, including at a site with no `standby` object in its
+manifest. It skips those writes while the database is in recovery. If the
+check fails, the operator logs the error, skips the guarded writes for that
+pass and continues reconciling the cluster. Monitoring setup and pooler lookup
+installation check the connection they use for their writes. Pooler lookup
+functions stay pending until the operator can install them on a writable database.
+
 ## Deployment
 
 In multisite mode postgres-operator can manage a replicated PostgreSQL cluster that is deployed across multiple

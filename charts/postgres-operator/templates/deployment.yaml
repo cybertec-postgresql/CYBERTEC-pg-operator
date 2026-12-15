@@ -53,6 +53,12 @@ spec:
         - name: CONTROLLER_ID
           value: {{ template "postgres-operator.controllerID" . }}
       {{- end }}
+      {{- if .Values.postgresTLSCASecretName }}
+        volumeMounts:
+        - name: postgres-tls-ca
+          mountPath: {{ include "postgres-operator.tlsCAFile" . | dir | quote }}
+          readOnly: true
+      {{- end }}
         resources:
 {{ toYaml .Values.resources | indent 10 }}
         securityContext:
@@ -65,6 +71,15 @@ spec:
           initialDelaySeconds: {{ .Values.readinessProbe.initialDelaySeconds }}
           periodSeconds: {{ .Values.readinessProbe.periodSeconds }}
         {{- end }}
+      {{- if .Values.postgresTLSCASecretName }}
+      volumes:
+      - name: postgres-tls-ca
+        secret:
+          secretName: {{ .Values.postgresTLSCASecretName | quote }}
+          items:
+          - key: ca.crt
+            path: ca.crt
+      {{- end }}
       {{- if .Values.imagePullSecrets }}
       imagePullSecrets:
 {{ toYaml .Values.imagePullSecrets | indent 8 }}

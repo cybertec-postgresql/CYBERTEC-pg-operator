@@ -7,6 +7,8 @@ import (
 
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/config"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/k8sutil"
+	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -87,6 +89,63 @@ func TestEphemeralStorageRequestLimitAndRoundTrip(t *testing.T) {
 	configured.ResourceLimits.EphemeralStorage = ""
 	if _, err := cluster.generateResourceRequirements(&configured, defaults, "sidecar"); err != nil {
 		t.Fatalf("an unbounded ephemeral-storage request must remain supported: %v", err)
+	}
+}
+
+func TestConnectionPoolerEphemeralStorageSync(t *testing.T) {
+	cluster := newMockCluster(config.Config{
+		ConnectionPooler: config.ConnectionPooler{
+			ConnectionPoolerDefaultCPURequest:    "100m",
+			ConnectionPoolerDefaultCPULimit:      "100m",
+			ConnectionPoolerDefaultMemoryRequest: "128Mi",
+			ConnectionPoolerDefaultMemoryLimit:   "128Mi",
+			NumberOfInstances:                    k8sutil.Int32ToPointer(1),
+		},
+	})
+	defaults := makeDefaultConnectionPoolerResources(&cluster.OpConfig)
+
+	for _, test := range []struct {
+		name           string
+		currentRequest string
+		currentLimit   string
+		wantRequest    string
+		wantLimit      string
+		wantSync       bool
+	}{
+		{name: "both omitted"},
+		{name: "add request", wantRequest: "64Mi", wantSync: true},
+		{name: "change request", currentRequest: "64Mi", wantRequest: "128Mi", wantSync: true},
+		{name: "remove request", currentRequest: "64Mi", wantSync: true},
+		{name: "add limit", wantLimit: "256Mi", wantSync: true},
+		{name: "change limit", currentLimit: "256Mi", wantLimit: "512Mi", wantSync: true},
+		{name: "remove limit", currentLimit: "256Mi", wantSync: true},
+		{name: "add explicit zero request", wantRequest: "0", wantSync: true},
+		{name: "remove explicit zero limit", currentLimit: "0", wantSync: true},
+		{name: "equivalent quantities", currentRequest: "1024Mi", wantRequest: "1Gi", currentLimit: "2048Mi", wantLimit: "2Gi"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			current := cpov1.Resources{
+				ResourceRequests: cpov1.ResourceDescription{EphemeralStorage: test.currentRequest},
+				ResourceLimits:   cpov1.ResourceDescription{EphemeralStorage: test.currentLimit},
+			}
+			resources, err := cluster.generateResourceRequirements(&current, defaults, connectionPoolerContainer)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			deployment := &appsv1.Deployment{}
+			deployment.Spec.Replicas = cluster.OpConfig.ConnectionPooler.NumberOfInstances
+			deployment.Spec.Template.Spec.Containers = []v1.Container{{Resources: *resources}}
+			spec := &cpov1.ConnectionPooler{Resources: &cpov1.Resources{
+				ResourceRequests: cpov1.ResourceDescription{EphemeralStorage: test.wantRequest},
+				ResourceLimits:   cpov1.ResourceDescription{EphemeralStorage: test.wantLimit},
+			}}
+
+			sync, reasons := cluster.needSyncConnectionPoolerDefaults(&cluster.Config, spec, deployment)
+			if sync != test.wantSync {
+				t.Fatalf("need sync = %v, want %v (reasons: %v)", sync, test.wantSync, reasons)
+			}
+		})
 	}
 }
 

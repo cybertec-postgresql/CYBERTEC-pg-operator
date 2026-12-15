@@ -1326,9 +1326,17 @@ func syncResources(a, b *v1.ResourceRequirements) bool {
 	for _, res := range []v1.ResourceName{
 		v1.ResourceCPU,
 		v1.ResourceMemory,
+		v1.ResourceEphemeralStorage,
 	} {
-		if !a.Limits[res].Equal(b.Limits[res]) ||
-			!a.Requests[res].Equal(b.Requests[res]) {
+		aLimit, aHasLimit := a.Limits[res]
+		bLimit, bHasLimit := b.Limits[res]
+		aRequest, aHasRequest := a.Requests[res]
+		bRequest, bHasRequest := b.Requests[res]
+		// An explicit zero for ephemeral storage is distinct from an omitted value.
+		if res == v1.ResourceEphemeralStorage && (aHasLimit != bHasLimit || aHasRequest != bHasRequest) {
+			return true
+		}
+		if !aLimit.Equal(bLimit) || !aRequest.Equal(bRequest) {
 			return true
 		}
 	}

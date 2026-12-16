@@ -510,12 +510,9 @@ func (c *Cluster) generateConnectionPoolerDeployment(connectionPooler *Connectio
 			Namespace:   connectionPooler.Namespace,
 			Labels:      c.connectionPoolerLabels(true, connectionPooler.Role, false).MatchLabels,
 			Annotations: c.AnnotationsToPropagate(c.annotationsSet(nil)),
-			// make StatefulSet object its owner to represent the dependency.
-			// By itself StatefulSet is being deleted with "Orphaned"
-			// propagation policy, which means that it's deletion will not
-			// clean up this deployment, but there is a hope that this object
-			// will be garbage collected if something went wrong and operator
-			// didn't deleted it.
+			// When enable_owner_references is set, the Postgresql CR owns the
+			// deployment so Kubernetes garbage collection can clean it up even
+			// if the operator is already gone.
 			OwnerReferences: c.ownerReferences(),
 		},
 		Spec: appsv1.DeploymentSpec{
@@ -555,12 +552,9 @@ func (c *Cluster) generateConnectionPoolerService(connectionPooler *ConnectionPo
 			Namespace:   connectionPooler.Namespace,
 			Labels:      c.connectionPoolerLabels(false, connectionPooler.Role, true).MatchLabels,
 			Annotations: c.annotationsSet(c.generatePoolerServiceAnnotations(poolerRole, spec)),
-			// make StatefulSet object its owner to represent the dependency.
-			// By itself StatefulSet is being deleted with "Orphaned"
-			// propagation policy, which means that it's deletion will not
-			// clean up this service, but there is a hope that this object will
-			// be garbage collected if something went wrong and operator didn't
-			// deleted it.
+			// When enable_owner_references is set, the Postgresql CR owns the
+			// service so Kubernetes garbage collection can clean it up even if
+			// the operator is already gone.
 			OwnerReferences: c.ownerReferences(),
 		},
 		Spec: serviceSpec,
@@ -1105,7 +1099,12 @@ func (c *Cluster) syncConnectionPoolerWorker(oldSpec, newSpec *cpov1.Postgresql,
 			syncReason = append(syncReason, "pod template labels changed")
 		}
 
-		if labelsSync || specSync || defaultsSync || templateSync {
+		ownerRefSync := !reflect.DeepEqual(deployment.OwnerReferences, desired.OwnerReferences)
+		if ownerRefSync {
+			syncReason = append(syncReason, "owner references changed")
+		}
+
+		if labelsSync || specSync || defaultsSync || templateSync || ownerRefSync {
 			c.logger.Infof("update connection pooler deployment %s, reason: %+v", c.connectionPoolerName(role), syncReason)
 
 			deployment, err = updateConnectionPoolerDeployment(c.KubeClient, desired)

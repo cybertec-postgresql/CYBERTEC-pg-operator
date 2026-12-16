@@ -814,6 +814,8 @@ func TestConnectionPoolerDeploymentSpec(t *testing.T) {
 			Name: "test-sts",
 		},
 	}
+	cluster.Name = "test-cluster"
+	cluster.OpConfig.EnableOwnerReferences = util.True()
 	cluster.ConnectionPooler = map[PostgresRole]*ConnectionPoolerObjects{
 		Master: {
 			Deployment:     nil,
@@ -1097,6 +1099,8 @@ func TestConnectionPoolerServiceSpec(t *testing.T) {
 			Name: "test-sts",
 		},
 	}
+	cluster.Name = "test-cluster"
+	cluster.OpConfig.EnableOwnerReferences = util.True()
 	cluster.ConnectionPooler = map[PostgresRole]*ConnectionPoolerObjects{
 		Master: {
 			Deployment:     nil,

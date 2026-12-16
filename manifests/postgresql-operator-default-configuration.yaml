@@ -57,6 +57,8 @@ configuration:
     # - deployment-time
     # - downscaler/*
     # enable_cross_namespace_secret: "false"
+    # enable_owner_references: "false"
+    enable_secrets_deletion: true
     enable_init_containers: true
     enable_pod_antiaffinity: false
     enable_pod_disruption_budget: true

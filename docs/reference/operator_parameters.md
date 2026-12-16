@@ -335,6 +335,34 @@ configuration they are grouped under the `kubernetes` key.
   namespace. Once enabled, specify the namespace in the user name under the
   `users` section in the form `{namespace}.{username}`. The default is `false`.
 
+* **enable_owner_references**
+  The operator can set owner references on its child resources, including
+  pgBackRest ConfigMaps and Patroni-managed Service, Endpoints and ConfigMaps,
+  to improve cluster monitoring and enable cascading deletion. PVCs and
+  cross-namespace secrets are excluded. Operator-managed Secrets (user
+  credentials, TDE key and pgBackRest TLS certificate) are also excluded from
+  controller owner references whenever
+  [enable_secrets_deletion](#enable_secrets_deletion) is `false`, so that
+  Kubernetes garbage collection does not cascade-delete them when the
+  Postgresql resource is removed. The default is `false`. Warning, enabling
+  this option disables configured delete protection checks (see
+  [admin docs](../administrator.md#delete-protection-via-annotations)).
+
+* **enable_secrets_deletion**
+  By default, the operator deletes secrets when removing the Postgres cluster
+  manifest. To keep secrets, set this option to `false`. Note that this only
+  guards the operator's own deletion logic; Kubernetes garbage collection can
+  still remove operator-managed secrets when
+  [enable_owner_references](#enable_owner_references) is `true` because the
+  Postgresql resource acts as a controller owner. To prevent that, the
+  operator skips the controller owner reference on all operator-managed Secrets
+  (user credentials, TDE key and pgBackRest TLS certificate) whenever
+  `enable_secrets_deletion` is `false`, and skips deleting them in the operator
+  delete path, so the two settings work together. Retaining Secrets together
+  with PVCs lets a later install recreate the cluster from existing data. This
+  protection takes effect on the cluster's next sync after the setting is
+  applied. The default is `true`.
+
 * **enable_init_containers**
   global option to allow for creating init containers in the cluster manifest to
   run actions before Spilo is started. Default is true.

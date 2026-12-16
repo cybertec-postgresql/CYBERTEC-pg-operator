@@ -1760,7 +1760,7 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 			Namespace:       c.Namespace,
 			Labels:          c.labelsSetWithType(true, TYPE_POSTGRESQL, false),
 			Annotations:     c.AnnotationsToPropagate(c.annotationsSet(nil)),
-			OwnerReferences: c.createOwnerReference(),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Spec: appsv1.StatefulSetSpec{
 			Replicas:                             &numberOfInstances,
@@ -2036,7 +2036,7 @@ func (c *Cluster) generateRepoHostStatefulSet(spec *cpov1.PostgresSpec) (*appsv1
 			Namespace:       c.Namespace,
 			Labels:          c.labelsSetWithType(true, TYPE_REPOSITORY, false),
 			Annotations:     c.AnnotationsToPropagate(c.annotationsSet(nil)),
-			OwnerReferences: c.createOwnerReference(),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Spec: appsv1.StatefulSetSpec{
 			Replicas:                             &numberOfInstances,
@@ -2614,12 +2614,24 @@ func (c *Cluster) generateSingleUserSecret(namespace string, pgUser spec.PgUser)
 		lbls = c.connectionPoolerLabels(false, "", false).MatchLabels
 	}
 
+	// Cross-namespace secrets must not have owner references because Kubernetes
+	// forbids cross-namespace ownership. Otherwise delegate to
+	// secretOwnerReferences, which skips the reference when secrets are
+	// configured to be retained.
+	var ownerReferences []metav1.OwnerReference
+	if c.OpConfig.EnableCrossNamespaceSecret && c.Namespace != pgUser.Namespace {
+		ownerReferences = nil
+	} else {
+		ownerReferences = c.secretOwnerReferences()
+	}
+
 	secret := v1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        c.credentialSecretName(username),
-			Namespace:   pgUser.Namespace,
-			Labels:      lbls,
-			Annotations: c.annotationsSet(nil),
+			Name:            c.credentialSecretName(username),
+			Namespace:       pgUser.Namespace,
+			Labels:          lbls,
+			Annotations:     c.annotationsSet(nil),
+			OwnerReferences: ownerReferences,
 		},
 		Type: v1.SecretTypeOpaque,
 		Data: map[string][]byte{
@@ -2695,10 +2707,11 @@ func (c *Cluster) generateService(role PostgresRole, spec *cpov1.PostgresSpec) *
 
 	service := &v1.Service{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        c.serviceName(role),
-			Namespace:   c.Namespace,
-			Labels:      c.roleLabelsSet(true, role),
-			Annotations: c.annotationsSet(c.generateServiceAnnotations(role, spec)),
+			Name:            c.serviceName(role),
+			Namespace:       c.Namespace,
+			Labels:          c.roleLabelsSet(true, role),
+			Annotations:     c.annotationsSet(c.generateServiceAnnotations(role, spec)),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Spec: serviceSpec,
 	}
@@ -2766,9 +2779,10 @@ func (c *Cluster) getCustomServiceAnnotations(role PostgresRole, spec *cpov1.Pos
 func (c *Cluster) generateEndpoint(role PostgresRole, subsets []v1.EndpointSubset) *v1.Endpoints {
 	endpoints := &v1.Endpoints{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      c.endpointName(role),
-			Namespace: c.Namespace,
-			Labels:    c.roleLabelsSet(true, role),
+			Name:            c.endpointName(role),
+			Namespace:       c.Namespace,
+			Labels:          c.roleLabelsSet(true, role),
+			OwnerReferences: c.ownerReferences(),
 		},
 	}
 	if len(subsets) > 0 {
@@ -2932,10 +2946,11 @@ func (c *Cluster) generatePodDisruptionBudget() *policyv1.PodDisruptionBudget {
 
 	return &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        c.podDisruptionBudgetName(),
-			Namespace:   c.Namespace,
-			Labels:      c.labelsSet(true),
-			Annotations: c.annotationsSet(nil),
+			Name:            c.podDisruptionBudgetName(),
+			Namespace:       c.Namespace,
+			Labels:          c.labelsSet(true),
+			Annotations:     c.annotationsSet(nil),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Spec: policyv1.PodDisruptionBudgetSpec{
 			MinAvailable: &minAvailable,
@@ -3056,10 +3071,11 @@ func (c *Cluster) generateLogicalBackupJob() (*batchv1.CronJob, error) {
 
 	cronJob := &batchv1.CronJob{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        c.getLogicalBackupJobName(),
-			Namespace:   c.Namespace,
-			Labels:      c.labelsSetWithType(true, TYPE_LOGICAL_BACKUP, false),
-			Annotations: c.annotationsSet(nil),
+			Name:            c.getLogicalBackupJobName(),
+			Namespace:       c.Namespace,
+			Labels:          c.labelsSetWithType(true, TYPE_LOGICAL_BACKUP, false),
+			Annotations:     c.annotationsSet(nil),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Spec: batchv1.CronJobSpec{
 			Schedule:          schedule,
@@ -3249,29 +3265,39 @@ func (c *Cluster) getPgbackrestRestoreConfigmapName() (jobName string) {
 	return fmt.Sprintf("%s-pgbackrest-restore", c.Name)
 }
 
-// Return an array of ownerReferences to make an arbitraty object dependent on
-// the StatefulSet. Dependency is made on StatefulSet instead of PostgreSQL CRD
-// while the former is represent the actual state, and only it's deletion means
-// we delete the cluster (e.g. if CRD was deleted, StatefulSet somehow
-// survived, we can't delete an object because it will affect the functioning
-// cluster).
+// ownerReferences returns the Postgresql CR owner reference when
+// enable_owner_references is enabled. Without the flag, child resources are
+// left without an owner reference and are cleaned up by the operator's Delete
+// path instead.
 func (c *Cluster) ownerReferences() []metav1.OwnerReference {
-	controller := true
-
-	if c.Statefulset == nil {
-		c.logger.Warning("Cannot get owner reference, no statefulset")
-		return []metav1.OwnerReference{}
+	if c.OpConfig.EnableOwnerReferences == nil || !*c.OpConfig.EnableOwnerReferences {
+		return nil
 	}
+	return c.createOwnerReference()
+}
 
-	return []metav1.OwnerReference{
-		{
-			UID:        c.Statefulset.ObjectMeta.UID,
-			APIVersion: "apps/v1",
-			Kind:       "StatefulSet",
-			Name:       c.Statefulset.ObjectMeta.Name,
-			Controller: &controller,
-		},
+// secretsDeletionEnabled reports whether the operator may delete Secrets when
+// a Postgresql cluster is removed. An unset option defaults to true, matching
+// the configuration default.
+func (c *Cluster) secretsDeletionEnabled() bool {
+	if c.OpConfig.EnableSecretsDeletion == nil {
+		return true
 	}
+	return *c.OpConfig.EnableSecretsDeletion
+}
+
+// secretOwnerReferences returns the CR owner reference for operator-managed
+// Secrets only while secret deletion is enabled. When enable_secrets_deletion
+// is false, secrets must not have owner references: Kubernetes garbage
+// collection deletes owner-referenced Secrets as soon as the Postgresql CR is
+// removed, regardless of whether the operator skipped its own deleteSecrets
+// path. Leaving them unowned lets a later install reuse the retained Secrets
+// together with retained PVCs.
+func (c *Cluster) secretOwnerReferences() []metav1.OwnerReference {
+	if !c.secretsDeletionEnabled() {
+		return nil
+	}
+	return c.ownerReferences()
 }
 
 func ensurePath(file string, defaultDir string, defaultFile string) string {
@@ -3345,8 +3371,9 @@ func (c *Cluster) generatePgbackrestConfigmap() (*v1.ConfigMap, error) {
 	data := map[string]string{"pgbackrest_instance.conf": config}
 	configmap := &v1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: c.Namespace,
-			Name:      c.getPgbackrestConfigmapName(),
+			Namespace:       c.Namespace,
+			Name:            c.getPgbackrestConfigmapName(),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Data: data,
 	}
@@ -3394,8 +3421,9 @@ func (c *Cluster) generatePgbackrestRepoHostConfigmap() (*v1.ConfigMap, error) {
 	data := map[string]string{"pgbackrest_instance.conf": config}
 	configmap := &v1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: c.Namespace,
-			Name:      c.getPgbackrestRepoHostConfigmapName(),
+			Namespace:       c.Namespace,
+			Name:            c.getPgbackrestRepoHostConfigmapName(),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Data: data,
 	}
@@ -3472,8 +3500,9 @@ func (c *Cluster) generatePgbackrestCloneConfigmap(clone *cpov1.CloneDescription
 	}
 	configmap := &v1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: c.Namespace,
-			Name:      c.getPgbackrestCloneConfigmapName(),
+			Namespace:       c.Namespace,
+			Name:            c.getPgbackrestCloneConfigmapName(),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Data: map[string]string{
 			"pgbackrest_clone.conf": confStr,
@@ -3600,10 +3629,11 @@ func (c *Cluster) generatePgbackrestJob(spec *cpov1.PostgresSpec, backup *cpov1.
 
 	cronJob := &batchv1.CronJob{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        c.getPgbackrestJobName(repo.Name, backupType),
-			Namespace:   c.Namespace,
-			Labels:      c.labelsSetWithType(true, TYPE_BACKUP_JOB, false),
-			Annotations: c.annotationsSet(nil),
+			Name:            c.getPgbackrestJobName(repo.Name, backupType),
+			Namespace:       c.Namespace,
+			Labels:          c.labelsSetWithType(true, TYPE_BACKUP_JOB, false),
+			Annotations:     c.annotationsSet(nil),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Spec: batchv1.CronJobSpec{
 			Schedule:          schedule,

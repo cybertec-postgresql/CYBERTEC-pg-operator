@@ -203,6 +203,12 @@ spec:
                   enable_cross_namespace_secret:
                     type: boolean
                     default: false
+                  enable_owner_references:
+                    type: boolean
+                    default: false
+                  enable_secrets_deletion:
+                    type: boolean
+                    default: true
                   enable_init_containers:
                     type: boolean
                     default: true

@@ -218,7 +218,8 @@ func (c *Cluster) generatePgbackrestRestoreConfigmap(restore *cpov1.Restore) (*v
 			Annotations: map[string]string{
 				restoreSpecAnnotation: string(restoreBytes),
 			},
-			Labels: c.configMapLabels(),
+			Labels:          c.configMapLabels(),
+			OwnerReferences: c.ownerReferences(),
 		},
 		Data: data,
 	}
@@ -362,6 +363,12 @@ func (c *Cluster) refreshRestoreConfigMap() error {
 			c.RestoreCM = nil
 			return nil
 		}
+		return err
+	}
+	// Reconcile owner references on an existing restore ConfigMap so toggling
+	// enable_owner_references takes effect without waiting for a new restore.
+	cm, err = c.syncConfigMapOwnerReferences(cm, c.ownerReferences())
+	if err != nil {
 		return err
 	}
 	c.RestoreCM = cm

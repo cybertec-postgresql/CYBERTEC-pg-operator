@@ -678,6 +678,10 @@ func (c *Cluster) compareStatefulSetWith(oldSts, newSts *appsv1.StatefulSet) *co
 }
 
 func (c *Cluster) compareOwnerReferenceFromStatefulSet(current *appsv1.StatefulSet) bool {
+	desired := c.ownerReferences()
+	if len(desired) == 0 {
+		return len(current.OwnerReferences) == 0
+	}
 	for _, ref := range current.OwnerReferences {
 		if ref.UID == c.UID && ref.Controller != nil && *ref.Controller {
 			return true
@@ -912,6 +916,10 @@ func (c *Cluster) compareServices(old, new *v1.Service) (bool, string) {
 		if !util.IsEqualIgnoreOrder(oldSourceRanges, newSourceRanges) {
 			return false, "new service's LoadBalancerSourceRange does not match the current one"
 		}
+	}
+
+	if !reflect.DeepEqual(old.ObjectMeta.OwnerReferences, new.ObjectMeta.OwnerReferences) {
+		return false, "new service's owner references do not match the current ones"
 	}
 
 	if changed, reason := c.compareAnnotations(old.Annotations, new.Annotations); changed {
@@ -1411,8 +1419,12 @@ func (c *Cluster) Delete() {
 		c.logger.Warningf("could not delete pgbackrest restore config: %v", err)
 	}
 
-	if err := c.deleteSecrets(); err != nil {
-		c.logger.Warningf("could not delete secrets: %v", err)
+	if c.secretsDeletionEnabled() {
+		if err := c.deleteSecrets(); err != nil {
+			c.logger.Warningf("could not delete secrets: %v", err)
+		}
+	} else {
+		c.logger.Info("not deleting secrets because disabled in configuration")
 	}
 
 	if err := c.deletePodDisruptionBudget(); err != nil {

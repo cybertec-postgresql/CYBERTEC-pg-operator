@@ -225,9 +225,35 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 		return err
 	}
 
+	// TDE and pgBackRest TLS certificate secrets are created outside the user
+	// secret loop, so reconcile their owner references as well. This makes
+	// toggling enable_owner_references or enable_secrets_deletion take effect
+	// for existing clusters on the next sync.
+	if c.Spec.TDE != nil && c.Spec.TDE.Enable {
+		if err = c.syncSecretOwnerReferences(c.getTDESecretName()); err != nil {
+			err = fmt.Errorf("could not sync TDE secret owner references: %v", err)
+			return err
+		}
+	}
+	if specHasPgbackrestPVCRepo(&c.Spec) {
+		if err = c.syncSecretOwnerReferences(c.getPgbackrestCertSecretName()); err != nil {
+			err = fmt.Errorf("could not sync pgbackrest cert secret owner references: %v", err)
+			return err
+		}
+	}
+
 	if err = c.syncServices(); err != nil {
 		err = fmt.Errorf("could not sync services: %v", err)
 		return err
+	}
+
+	// Patroni creates its DCS resources asynchronously and may write them
+	// concurrently with the operator. Owner-reference reconciliation is
+	// best-effort: missing resources are expected on a new cluster, and any
+	// update conflict is retried on the next resync instead of failing the
+	// whole cluster sync.
+	if err = c.syncPatroniResources(); err != nil {
+		c.logger.Warningf("could not sync Patroni resource owner references: %v", err)
 	}
 
 	if err = c.syncPgbackrestConfig(); err != nil {
@@ -390,10 +416,14 @@ func (c *Cluster) deletePgbackrestRepoHostObjects() error {
 	} else {
 		c.logger.Info("Repo-host pvcs are now deleted")
 	}
-	if err = c.KubeClient.Secrets(c.Namespace).Delete(context.TODO(), c.getPgbackrestCertSecretName(), metav1.DeleteOptions{}); err != nil {
-		c.logger.Errorf("Could not delete Pgbackrest repo-host secrets %v", err)
+	if c.secretsDeletionEnabled() {
+		if err = c.KubeClient.Secrets(c.Namespace).Delete(context.TODO(), c.getPgbackrestCertSecretName(), metav1.DeleteOptions{}); err != nil {
+			c.logger.Errorf("Could not delete Pgbackrest repo-host secrets %v", err)
+		} else {
+			c.logger.Info("Repo-host secret is now deleted")
+		}
 	} else {
-		c.logger.Info("Repo-host secret is now deleted")
+		c.logger.Info("not deleting pgbackrest repo-host secret because secrets deletion is disabled in configuration")
 	}
 	if err = c.KubeClient.ConfigMaps(c.Namespace).Delete(context.TODO(), c.getPgbackrestRepoHostConfigmapName(), metav1.DeleteOptions{}); err != nil {
 		c.logger.Errorf("Could not delete Pgbackrest repo-host configmap %v", err)
@@ -418,6 +448,100 @@ func (c *Cluster) syncServices() error {
 		}
 	}
 
+	return nil
+}
+
+// syncPatroniResources reconciles owner references on resources created by
+// Patroni. The operator does not create these resources, so a missing resource
+// is not an error: Patroni will create it later and the next resync will add
+// the owner reference if owner references are enabled. Only owner references
+// are changed; Patroni-owned data and annotations are preserved.
+func (c *Cluster) syncPatroniResources() error {
+	var errs []string
+
+	// Patroni's config service (<cluster>-config) is the service used by
+	// Patroni/Spilo for DCS communication. Endpoints or ConfigMaps with the
+	// patroniObjectSuffixes are the DCS objects themselves and are managed by
+	// Patroni based on the configured DCS mode.
+	if err := c.syncPatroniService(fmt.Sprintf("%s-config", c.Name)); err != nil {
+		errs = append(errs, err.Error())
+	}
+
+	for _, suffix := range patroniObjectSuffixes {
+		name := fmt.Sprintf("%s-%s", c.Name, suffix)
+		if c.patroniKubernetesUseConfigMaps() {
+			if err := c.syncPatroniConfigMap(name); err != nil {
+				errs = append(errs, err.Error())
+			}
+		} else {
+			if err := c.syncPatroniEndpoint(name); err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
+	}
+
+	if len(errs) > 0 {
+		return fmt.Errorf("%v", strings.Join(errs, `', '`))
+	}
+	return nil
+}
+
+func (c *Cluster) syncPatroniService(name string) error {
+	svc, err := c.KubeClient.Services(c.Namespace).Get(context.TODO(), name, metav1.GetOptions{})
+	if err != nil {
+		if k8sutil.ResourceNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("could not get Patroni service %q: %v", name, err)
+	}
+
+	desired := c.ownerReferences()
+	if ownerReferencesEqual(svc.OwnerReferences, desired) {
+		return nil
+	}
+
+	// Owner references can only be added or removed with an Update call.
+	svc.OwnerReferences = desired
+	if _, err = c.KubeClient.Services(c.Namespace).Update(context.TODO(), svc, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("could not update owner references for Patroni service %q: %v", name, err)
+	}
+	return nil
+}
+
+func (c *Cluster) syncPatroniConfigMap(name string) error {
+	cm, err := c.KubeClient.ConfigMaps(c.Namespace).Get(context.TODO(), name, metav1.GetOptions{})
+	if err != nil {
+		if k8sutil.ResourceNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("could not get Patroni configmap %q: %v", name, err)
+	}
+
+	if _, err = c.syncConfigMapOwnerReferences(cm, c.ownerReferences()); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *Cluster) syncPatroniEndpoint(name string) error {
+	ep, err := c.KubeClient.Endpoints(c.Namespace).Get(context.TODO(), name, metav1.GetOptions{})
+	if err != nil {
+		if k8sutil.ResourceNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("could not get Patroni endpoint %q: %v", name, err)
+	}
+
+	desired := c.ownerReferences()
+	if ownerReferencesEqual(ep.OwnerReferences, desired) {
+		return nil
+	}
+
+	// Owner references can only be added or removed with an Update call.
+	ep.OwnerReferences = desired
+	if _, err = c.KubeClient.Endpoints(c.Namespace).Update(context.TODO(), ep, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("could not update owner references for Patroni endpoint %q: %v", name, err)
+	}
 	return nil
 }
 
@@ -472,7 +596,14 @@ func (c *Cluster) syncEndpoint(role PostgresRole) error {
 	c.setProcessName("syncing %s endpoint", role)
 
 	if ep, err = c.KubeClient.Endpoints(c.Namespace).Get(context.TODO(), c.endpointName(role), metav1.GetOptions{}); err == nil {
-		// TODO: No syncing of endpoints here, is this covered completely by updateService?
+		desiredEp := c.generateEndpoint(role, ep.Subsets)
+		if !reflect.DeepEqual(ep.ObjectMeta.OwnerReferences, desiredEp.ObjectMeta.OwnerReferences) {
+			ep.ObjectMeta.OwnerReferences = desiredEp.ObjectMeta.OwnerReferences
+			ep, err = c.KubeClient.Endpoints(c.Namespace).Update(context.TODO(), ep, metav1.UpdateOptions{})
+			if err != nil {
+				return fmt.Errorf("could not update %s endpoint owner references: %v", role, err)
+			}
+		}
 		c.Endpoints[role] = ep
 		return nil
 	}
@@ -506,6 +637,13 @@ func (c *Cluster) syncPodDisruptionBudget(isUpdate bool) error {
 	if pdb, err = c.KubeClient.PodDisruptionBudgets(c.Namespace).Get(context.TODO(), c.podDisruptionBudgetName(), metav1.GetOptions{}); err == nil {
 		c.PodDisruptionBudget = pdb
 		newPDB := c.generatePodDisruptionBudget()
+		if !reflect.DeepEqual(pdb.ObjectMeta.OwnerReferences, newPDB.ObjectMeta.OwnerReferences) {
+			c.logger.Infof("pod disruption budget owner references do not match the current ones")
+			if err = c.updatePodDisruptionBudget(newPDB); err != nil {
+				return err
+			}
+			return nil
+		}
 		if match, reason := k8sutil.SamePDB(pdb, newPDB); !match {
 			c.logPDBChanges(pdb, newPDB, isUpdate, reason)
 			if err = c.updatePodDisruptionBudget(newPDB); err != nil {
@@ -1106,6 +1244,32 @@ func (c *Cluster) syncSecrets() error {
 	return nil
 }
 
+// syncSecretOwnerReferences reconciles the owner references of an
+// operator-managed secret that is not generated through syncSecrets, such as
+// the TDE key secret or the pgBackRest TLS certificate secret. A missing secret
+// is ignored because the resource may not have been created yet.
+func (c *Cluster) syncSecretOwnerReferences(secretName string) error {
+	secret, err := c.KubeClient.Secrets(c.Namespace).Get(context.TODO(), secretName, metav1.GetOptions{})
+	if err != nil {
+		if k8sutil.ResourceNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("could not get secret %q: %v", secretName, err)
+	}
+
+	desired := c.secretOwnerReferences()
+	if ownerReferencesEqual(secret.OwnerReferences, desired) {
+		return nil
+	}
+
+	// Owner references can only be added or removed with an Update call.
+	secret.OwnerReferences = desired
+	if _, err = c.KubeClient.Secrets(c.Namespace).Update(context.TODO(), secret, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("could not update owner references for secret %q: %v", secretName, err)
+	}
+	return nil
+}
+
 func (c *Cluster) getNextRotationDate(currentDate time.Time) (time.Time, string) {
 	nextRotationDate := currentDate.AddDate(0, 0, int(c.OpConfig.PasswordRotationInterval))
 	return nextRotationDate, nextRotationDate.Format(time.RFC3339)
@@ -1213,6 +1377,12 @@ func (c *Cluster) updateSecret(
 			pwdUser.MemberOf = []string{secretUsername}
 		}
 		userMap[userKey] = pwdUser
+	}
+
+	if !reflect.DeepEqual(secret.ObjectMeta.OwnerReferences, generatedSecret.ObjectMeta.OwnerReferences) {
+		updateSecret = true
+		updateSecretMsg = fmt.Sprintf("secret %s owner references do not match the current ones", secretName)
+		secret.ObjectMeta.OwnerReferences = generatedSecret.ObjectMeta.OwnerReferences
 	}
 
 	if updateSecret {
@@ -1637,6 +1807,15 @@ func (c *Cluster) syncLogicalBackupJob() error {
 		if err != nil {
 			return fmt.Errorf("could not generate the desired logical backup job state: %v", err)
 		}
+		if !reflect.DeepEqual(job.ObjectMeta.OwnerReferences, desiredJob.ObjectMeta.OwnerReferences) {
+			c.logger.Infof("logical backup job owner references do not match the current ones")
+			job, err = c.KubeClient.CronJobsGetter.CronJobs(c.Namespace).Update(context.TODO(), desiredJob, metav1.UpdateOptions{})
+			if err != nil {
+				// Use the fetched jobName instead of job.Name: a failed Update
+				// may return a nil job, which would panic on dereference.
+				return fmt.Errorf("could not update owner references for logical backup job %q: %v", jobName, err)
+			}
+		}
 		if match, reason := k8sutil.SameLogicalBackupJob(job, desiredJob); !match {
 			c.logger.Infof("logical job %s is not in the desired state and needs to be updated",
 				c.getLogicalBackupJobName(),
@@ -1789,6 +1968,7 @@ func (c *Cluster) syncPgbackrestJob(forceRemove bool) error {
 								} else {
 									currentJob.Labels = job.Labels
 									currentJob.Annotations = job.Annotations
+									currentJob.OwnerReferences = job.OwnerReferences
 									currentJob.Spec.Schedule = job.Spec.Schedule
 									currentJob.Spec.JobTemplate.ObjectMeta.Labels = job.Spec.JobTemplate.ObjectMeta.Labels
 									currentJob.Spec.JobTemplate.Spec.Template.ObjectMeta.Labels = job.Spec.JobTemplate.Spec.Template.ObjectMeta.Labels
@@ -1844,8 +2024,9 @@ func (c *Cluster) createTDESecret() error {
 
 	generatedSecret := v1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      c.getTDESecretName(),
-			Namespace: c.Namespace,
+			Name:            c.getTDESecretName(),
+			Namespace:       c.Namespace,
+			OwnerReferences: c.secretOwnerReferences(),
 		},
 		Type: v1.SecretTypeOpaque,
 		Data: map[string][]byte{
@@ -2082,8 +2263,9 @@ func (c *Cluster) createPgbackrestCertSecret(secretname string) error {
 	}
 	generatedSecret := v1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretname,
-			Namespace: c.Namespace,
+			Name:            secretname,
+			Namespace:       c.Namespace,
+			OwnerReferences: c.secretOwnerReferences(),
 		},
 		Type: v1.SecretTypeOpaque,
 		Data: map[string][]byte{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -203,7 +204,7 @@ func (c *Cluster) patchOwnerReference(sts *appsv1.StatefulSet) (*appsv1.Stateful
 	}
 
 	statefulSetName := util.NameFromMeta(sts.ObjectMeta)
-	ownerRefs := c.createOwnerReference()
+	ownerRefs := c.ownerReferences()
 
 	patchData, err := json.Marshal(map[string]interface{}{
 		"metadata": map[string]interface{}{
@@ -377,6 +378,16 @@ func (c *Cluster) updateService(role PostgresRole, oldService *v1.Service, newSe
 	c.setProcessName("updating %v service", role)
 
 	serviceName := util.NameFromMeta(oldService.ObjectMeta)
+
+	// owner references are changed with Update; patching them together with
+	// the service spec would be ignored for an existing object.
+	if !reflect.DeepEqual(oldService.ObjectMeta.OwnerReferences, newService.ObjectMeta.OwnerReferences) {
+		oldService.ObjectMeta.OwnerReferences = newService.ObjectMeta.OwnerReferences
+		svc, err = c.KubeClient.Services(serviceName.Namespace).Update(context.TODO(), oldService, metav1.UpdateOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("could not update owner references for service %q: %v", serviceName, err)
+		}
+	}
 
 	// update the service annotation in order to propagate ELB notation.
 	if len(newService.ObjectMeta.Annotations) > 0 {
@@ -601,8 +612,14 @@ func (c *Cluster) deleteSecrets() error {
 }
 
 func (c *Cluster) deleteSecret(uid types.UID, secret v1.Secret) error {
-	c.setProcessName("deleting secret")
 	secretName := util.NameFromMeta(secret.ObjectMeta)
+	// Retain all operator-managed secrets when secret deletion is disabled so
+	// they remain available for a later install of the same cluster.
+	if !c.secretsDeletionEnabled() {
+		c.logger.Infof("not deleting secret %q because secrets deletion is disabled in configuration", secretName)
+		return nil
+	}
+	c.setProcessName("deleting secret")
 	c.logger.Debugf("deleting secret %q", secretName)
 	err := c.KubeClient.Secrets(secret.Namespace).Delete(context.TODO(), secret.Name, c.deleteOptions)
 	if err != nil {
@@ -612,6 +629,34 @@ func (c *Cluster) deleteSecret(uid types.UID, secret v1.Secret) error {
 	delete(c.Secrets, uid)
 
 	return nil
+}
+
+// ownerReferencesEqual compares two owner reference slices while treating a
+// nil slice and an empty slice as equal. Kubernetes may return either form for
+// objects without owner references, and avoiding an update in that case keeps
+// reconciliation idempotent.
+func ownerReferencesEqual(current, desired []metav1.OwnerReference) bool {
+	if len(current) == 0 && len(desired) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(current, desired)
+}
+
+// syncConfigMapOwnerReferences updates the owner references of an existing
+// ConfigMap without touching its data or annotations. Owner references must be
+// changed with Update rather than the data-only merge patches used for the
+// pgBackRest configuration.
+func (c *Cluster) syncConfigMapOwnerReferences(cm *v1.ConfigMap, desired []metav1.OwnerReference) (*v1.ConfigMap, error) {
+	if ownerReferencesEqual(cm.OwnerReferences, desired) {
+		return cm, nil
+	}
+
+	cm.OwnerReferences = desired
+	updated, err := c.KubeClient.ConfigMaps(c.Namespace).Update(context.TODO(), cm, metav1.UpdateOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("could not update owner references for configmap %q: %v", cm.Name, err)
+	}
+	return updated, nil
 }
 
 func (c *Cluster) createRoles() (err error) {
@@ -767,6 +812,9 @@ func (c *Cluster) updatePgbackrestConfig(cm *v1.ConfigMap) (err error) {
 	if err != nil {
 		return fmt.Errorf("could not generate pgbackrest configmap: %v", err)
 	}
+	if _, err = c.syncConfigMapOwnerReferences(cm, pgbackrestConfigmapSpec.OwnerReferences); err != nil {
+		return err
+	}
 	c.logger.Debugf("Generated configmapSpec: %v", pgbackrestConfigmapSpec)
 	patchData, err := dataPatch(pgbackrestConfigmapSpec.Data)
 	if err != nil {
@@ -828,6 +876,13 @@ func (c *Cluster) updatePgbackrestRepoHostConfig() (err error) {
 	if err != nil {
 		return fmt.Errorf("could not generate pgbackrest repo-host configmap spec: %v", err)
 	}
+	cm, err := c.KubeClient.ConfigMaps(c.Namespace).Get(context.TODO(), c.getPgbackrestRepoHostConfigmapName(), metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("could not get pgbackrest repo-host configmap: %v", err)
+	}
+	if _, err = c.syncConfigMapOwnerReferences(cm, pgbackrestRepoHostConfigmapSpec.OwnerReferences); err != nil {
+		return err
+	}
 	c.logger.Debugf("Generated pgbackrest repo-host configmapSpec: %v", pgbackrestRepoHostConfigmapSpec)
 	patchData, err := dataPatch(pgbackrestRepoHostConfigmapSpec.Data)
 	if err != nil {
@@ -887,6 +942,13 @@ func (c *Cluster) updatePgbackrestCloneConfig() (err error) {
 	pgbackrestCloneConfigmapSpec, err := c.generatePgbackrestCloneConfigmap(c.Spec.Clone)
 	if err != nil {
 		return fmt.Errorf("could not generate pgbackrest clone configmap spec: %v", err)
+	}
+	cm, err := c.KubeClient.ConfigMaps(c.Namespace).Get(context.TODO(), c.getPgbackrestCloneConfigmapName(), metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("could not get pgbackrest clone configmap: %v", err)
+	}
+	if _, err = c.syncConfigMapOwnerReferences(cm, pgbackrestCloneConfigmapSpec.OwnerReferences); err != nil {
+		return err
 	}
 	c.logger.Debugf("Generated pgbackrest repo-host configmapSpec: %v", pgbackrestCloneConfigmapSpec)
 	patchData, err := dataPatch(pgbackrestCloneConfigmapSpec.Data)

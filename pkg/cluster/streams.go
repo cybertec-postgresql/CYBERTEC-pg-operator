@@ -368,6 +368,12 @@ func (c *Cluster) createOrUpdateStreams() error {
 			if appId == stream.Spec.ApplicationId {
 				streamExists = true
 				desiredStreams := c.generateFabricEventStream(appId)
+				if !reflect.DeepEqual(stream.OwnerReferences, desiredStreams.OwnerReferences) {
+					stream.OwnerReferences = desiredStreams.OwnerReferences
+					if err := c.updateStreams(&stream); err != nil {
+						return fmt.Errorf("failed updating event stream %s owner references: %v", stream.Name, err)
+					}
+				}
 				if match, reason := sameStreams(stream.Spec.EventStreams, desiredStreams.Spec.EventStreams); !match {
 					c.logger.Debugf("updating event streams: %s", reason)
 					desiredStreams.ObjectMeta = stream.ObjectMeta

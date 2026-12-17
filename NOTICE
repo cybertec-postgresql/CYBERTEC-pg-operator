@@ -1,0 +1,14 @@
+CYBERTEC PostgreSQL Operator
+Copyright 2024 CYBERTEC PostgreSQL International GmbH
+
+This project is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It contains code that was originally released under the MIT License. The
+original copyright and permission notices are retained as required:
+
+- Postgres Operator, Copyright (c) 2023 Zalando SE
+  (LICENSES/MIT-postgres-operator.txt)
+- kubectl-pg, Copyright (c) 2019 Vineeth Pothulapati
+  (LICENSES/MIT-kubectl-pg.txt)
+- backoff, used in ui/operator_ui/backoff.py, by litl
+  (LICENSES/MIT-backoff.txt)

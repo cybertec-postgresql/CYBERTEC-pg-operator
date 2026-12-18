@@ -101,7 +101,7 @@ Because Patroni runs inside the database pods and uses the Kubernetes API as its
 * **Secrets:** Generated credentials (superuser, replication, application users).
 * **Labels:** Tracks state across failovers:
   * `cluster.cpo.opensource.cybertec.at/name=<cluster>` on pods
-  * `member.cpo.opensource.cybertec.at/role=master|replica` kept in sync with Patroni's view (ensures leader/replica Services route correctly).
+  * `member.cpo.opensource.cybertec.at/role=primary|replica` (`master` for images of major 18) kept in sync with Patroni's view (ensures leader/replica Services route correctly).
 * **Backups (if configured):** A pgBackRest repo-host pod and backup CronJobs.
 
 ---

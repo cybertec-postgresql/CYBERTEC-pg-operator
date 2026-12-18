@@ -77,7 +77,7 @@ weight: 332
 | pod_management_policy                         | string        | `ordered_ready` | Pod-Management-Strategy for the [statefulset](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/) |
 | pod_antiaffinity_topology_key                 | string        | `kubernetes.io/hostname` | Defines the anti-affinity [topology Key](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/) |
 | pod_antiaffinity_preferred_during_scheduling  | boolean       | `false`     |                    |
-| pod_role_label                                | string        | `member.cpo.opensource.cybertec.at/role` | Defines the label for the pod-role|
+| pod_role_label                                | string        | `member.cpo.opensource.cybertec.at/role` | Defines the label for the pod-role. The leader carries `primary` (images of major 18: `master`)|
 | pod_service_account_definition                | string        | `''`        |                    |
 | pod_service_account_name                      | string        | `cpo-pod`   | ServiceAccount used for all cluster-pods |
 | pod_service_account_role_binding_definition   | string        | `''`        |                    |

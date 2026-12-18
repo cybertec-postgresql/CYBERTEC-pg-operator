@@ -46,9 +46,11 @@ func (c *Cluster) listPodsOfType(podType PodType) ([]v1.Pod, error) {
 }
 
 func (c *Cluster) getRolePods(role PostgresRole) ([]v1.Pod, error) {
-	listOptions := metav1.ListOptions{
-		LabelSelector: c.roleLabelsSet(false, role).String(),
+	selector := c.roleLabelsSet(false, role).String()
+	if role == Master {
+		selector = c.leaderSelector(c.labelsSet(false))
 	}
+	listOptions := metav1.ListOptions{LabelSelector: selector}
 
 	pods, err := c.KubeClient.Pods(c.Namespace).List(context.TODO(), listOptions)
 	if err != nil {
@@ -245,7 +247,7 @@ func (c *Cluster) MigrateMasterPod(podName spec.NamespacedName) error {
 		return nil
 	}
 
-	if role := PostgresRole(oldMaster.Labels[c.OpConfig.PodRoleLabel]); role != Master {
+	if role := c.podRole(oldMaster); role != Master {
 		c.logger.Warningf("no action needed: pod %q is not the master (anymore)", podName)
 		return nil
 	}
@@ -323,7 +325,7 @@ func (c *Cluster) MigrateReplicaPod(podName spec.NamespacedName, fromNodeName st
 		return nil
 	}
 
-	if role := PostgresRole(replicaPod.Labels[c.OpConfig.PodRoleLabel]); role != Replica {
+	if role := c.podRole(replicaPod); role != Replica {
 		return fmt.Errorf("check failed: pod %q is not a replica", podName)
 	}
 
@@ -425,7 +427,7 @@ func (c *Cluster) recreatePods(pods []v1.Pod, switchoverCandidates []spec.Namesp
 	replicas := switchoverCandidates
 
 	for i, pod := range pods {
-		role := PostgresRole(pod.Labels[c.OpConfig.PodRoleLabel])
+		role := c.podRole(&pod)
 
 		if role == Master {
 			masterPod = &pods[i]
@@ -438,7 +440,7 @@ func (c *Cluster) recreatePods(pods []v1.Pod, switchoverCandidates []spec.Namesp
 			return fmt.Errorf("could not recreate replica pod %q: %v", util.NameFromMeta(pod.ObjectMeta), err)
 		}
 
-		newRole := PostgresRole(newPod.Labels[c.OpConfig.PodRoleLabel])
+		newRole := c.podRole(newPod)
 		if newRole == Replica {
 			replicas = append(replicas, util.NameFromMeta(pod.ObjectMeta))
 		} else if newRole == Master {
@@ -466,6 +468,13 @@ func (c *Cluster) recreatePods(pods []v1.Pod, switchoverCandidates []spec.Namesp
 
 		if _, err := c.recreatePod(util.NameFromMeta(masterPod.ObjectMeta)); err != nil {
 			return fmt.Errorf("could not recreate old master pod %q: %v", util.NameFromMeta(masterPod.ObjectMeta), err)
+		}
+	}
+
+	// the leader label may have changed with the new image, follow it
+	if c.patroniKubernetesUseConfigMaps() {
+		if err := c.syncService(Master); err != nil {
+			c.logger.Warningf("could not update master service after switchover: %v", err)
 		}
 	}
 

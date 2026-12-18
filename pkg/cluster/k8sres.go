@@ -2687,6 +2687,9 @@ func (c *Cluster) generateService(role PostgresRole, spec *cpov1.PostgresSpec) *
 	if role == Replica || c.patroniKubernetesUseConfigMaps() {
 		// XXX: this seems broken when etcd_host is set. That makes use config maps false, but we should need a selector
 		serviceSpec.Selector = c.roleLabelsSet(false, role)
+		if role == Master {
+			serviceSpec.Selector = c.leaderPodLabels()
+		}
 	}
 
 	if c.shouldCreateLoadBalancerForService(role, spec) {
@@ -2992,7 +2995,7 @@ func (c *Cluster) generateLogicalBackupJob() (*batchv1.CronJob, error) {
 
 	nodeAffinity := c.nodeAffinity(c.OpConfig.NodeReadinessLabel, nil)
 	podAffinity := podAffinity(
-		c.roleLabelsSet(false, Master),
+		c.leaderPodLabels(),
 		"kubernetes.io/hostname",
 		nodeAffinity,
 		true,
@@ -3616,7 +3619,7 @@ func (c *Cluster) generatePgbackrestJob(spec *cpov1.PostgresSpec, backup *cpov1.
 }
 
 func (c *Cluster) generatePgbackrestBackupJobEnvVars(spec *cpov1.PostgresSpec, repo *cpov1.Repo, backupType string) []v1.EnvVar {
-	selector := c.roleLabelsSet(false, Master).String()
+	selector := c.leaderPodLabels().String()
 	targetContainer := constants.PostgresContainerName
 	if repo.Storage == "pvc" {
 		// With a PVC based repo the backup command needs to run on the repository system

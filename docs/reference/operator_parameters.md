@@ -414,6 +414,8 @@ configuration they are grouped under the `kubernetes` key.
 * **pod_role_label**
   name of the label assigned to the Postgres pods (and services/endpoints) by
   the operator. The default is `member.cpo.opensource.cybertec.at/role`.
+  The leader pod is labelled `primary` (`master` for images of major 18). Both are
+  recognised. Where the operator sets the value itself, it follows the image major.
 
 * **cluster_labels**
   list of `name:value` pairs for additional labels assigned to the cluster

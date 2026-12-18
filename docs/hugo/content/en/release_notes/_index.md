@@ -5,6 +5,16 @@ draft: false
 weight: 2500
 ---
 
+### 0.9.4 ###
+
+#### Breaking changes
+- Newer images label the leader pod `member.cpo.opensource.cybertec.at/role=primary` instead of `master`. The operator recognises both. Where it sets the label itself (master Service with `kubernetes_use_configmaps`, logical backup affinity, pgBackRest backup job), it uses `master` for images of major version 18 and `primary` for all others, including unknown image tags. The image is taken from the cluster manifest (`dockerImage`, else the operator default). During an image update the Service follows the label the current leader carries, and is updated after the switchover. Images of other majors that still use `master` are not supported.
+- Labels on Services, Endpoints and pooler Deployments keep the value `master`.
+
+#### Changes
+- Pod role detection accepts both `primary` and `master`.
+- `kubectl-pg` connects to pods labelled `primary` as well.
+
 ### 0.9.3 ###
 
 #### Features

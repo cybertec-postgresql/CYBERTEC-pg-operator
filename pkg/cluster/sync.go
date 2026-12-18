@@ -609,7 +609,7 @@ func (c *Cluster) syncStatefulSet() error {
 			if c.getRollingUpdateFlagFromPod(&pod) {
 				podsToRecreate = append(podsToRecreate, pod)
 			} else {
-				role := PostgresRole(pod.Labels[c.OpConfig.PodRoleLabel])
+				role := c.podRole(&pod)
 				if role == Master {
 					continue
 				}
@@ -684,7 +684,7 @@ func (c *Cluster) syncStatefulSet() error {
 					}
 					podsToRecreate = append(podsToRecreate, pod)
 				} else {
-					role := PostgresRole(pod.Labels[c.OpConfig.PodRoleLabel])
+					role := c.podRole(&pod)
 					if role == Master {
 						continue
 					}
@@ -801,7 +801,7 @@ func (c *Cluster) restartInstances(pods []v1.Pod, restartWait uint32, restartPri
 	}
 
 	for i, pod := range pods {
-		role := PostgresRole(pod.Labels[c.OpConfig.PodRoleLabel])
+		role := c.podRole(&pod)
 		if role == skipRole {
 			remainingPods = append(remainingPods, &pods[i])
 			continue
@@ -830,7 +830,7 @@ func (c *Cluster) restartInstances(pods []v1.Pod, restartWait uint32, restartPri
 func (c *Cluster) restartInstance(pod *v1.Pod, restartWait uint32) error {
 	// if the config update requires a restart, call Patroni restart
 	podName := util.NameFromMeta(pod.ObjectMeta)
-	role := PostgresRole(pod.Labels[c.OpConfig.PodRoleLabel])
+	role := c.podRole(pod)
 	memberData, err := c.getPatroniMemberData(pod)
 	if err != nil {
 		return fmt.Errorf("could not restart Postgres in %s pod %s: %v", role, podName, err)

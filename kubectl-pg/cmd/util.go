@@ -126,7 +126,7 @@ func getPodName(clusterName string, master bool, replicaNumber string) string {
 		}
 
 		podRole = pod.Labels["member.cpo.opensource.cybertec.at/role"]
-		if podRole == "master" && master {
+		if (podRole == "master" || podRole == "primary") && master {
 			podName = pod.Name
 			fmt.Printf("connected to %s with pod name as %s\n", podRole, podName)
 			break

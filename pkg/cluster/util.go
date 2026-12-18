@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 
 	acidzalando "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at"
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
@@ -349,7 +351,7 @@ func (c *Cluster) waitForPodLabel(podEvents chan PodEvent, stopCh chan struct{},
 	for {
 		select {
 		case podEvent := <-podEvents:
-			podRole := PostgresRole(podEvent.CurPod.Labels[c.OpConfig.PodRoleLabel])
+			podRole := c.podRole(podEvent.CurPod)
 
 			if role == nil {
 				if podRole == Master || podRole == Replica {
@@ -423,11 +425,7 @@ func (c *Cluster) _waitPodLabelsReady(anyReplica bool) error {
 	listOptions := metav1.ListOptions{
 		LabelSelector: ls.String(),
 	}
-	masterListOption := metav1.ListOptions{
-		LabelSelector: labels.Merge(ls, labels.Set{
-			c.OpConfig.PodRoleLabel: string(Master),
-		}).String(),
-	}
+	masterListOption := metav1.ListOptions{LabelSelector: c.leaderSelector(ls)}
 	replicaListOption := metav1.ListOptions{
 		LabelSelector: labels.Merge(ls, labels.Set{
 			c.OpConfig.PodRoleLabel: string(Replica),
@@ -628,6 +626,61 @@ func (c *Cluster) roleLabelsSet(shouldAddExtraLabels bool, role PostgresRole) la
 		lbls = c.labelsSetWithType(shouldAddExtraLabels, "", false)
 	}
 	return lbls
+}
+
+// podRole returns the pod role, both "primary" and "master" count as Master.
+func (c *Cluster) podRole(pod *v1.Pod) PostgresRole {
+	return normalizeRole(PostgresRole(pod.Labels[c.OpConfig.PodRoleLabel]))
+}
+
+func normalizeRole(role PostgresRole) PostgresRole {
+	if role == Primary {
+		return Master
+	}
+	return role
+}
+
+var imageMajorRegexp = regexp.MustCompile(`(\d+)\.\d+-\d+$`)
+
+// leaderRoleForImage returns the leader label value of an image. Images of
+// major 18 still use "master", everything else (19+, unknown) uses "primary".
+func leaderRoleForImage(image string) PostgresRole {
+	if m := imageMajorRegexp.FindStringSubmatch(image); m != nil && m[1] == "18" {
+		return Master
+	}
+	return Primary
+}
+
+// leaderLabelValue returns the leader label value for the image in the manifest.
+// While a leader pod still carries the other value (image update in progress),
+// its label wins so the Service keeps its endpoints until the switchover.
+func (c *Cluster) leaderLabelValue() PostgresRole {
+	desired := leaderRoleForImage(util.Coalesce(c.Spec.DockerImage, c.OpConfig.DockerImage))
+	if c.KubeClient.PodsGetter == nil {
+		return desired
+	}
+	if pods, err := c.getRolePods(Master); err == nil && len(pods) == 1 {
+		if current := PostgresRole(pods[0].Labels[c.OpConfig.PodRoleLabel]); current == Primary || current == Master {
+			return current
+		}
+	}
+	return desired
+}
+
+// leaderPodLabels matches the leader pod by the label value of its image.
+func (c *Cluster) leaderPodLabels() labels.Set {
+	lbls := c.roleLabelsSet(false, Master)
+	lbls[c.OpConfig.PodRoleLabel] = string(c.leaderLabelValue())
+	return lbls
+}
+
+// leaderSelector matches the leader pod, labelled primary or (older images) master.
+func (c *Cluster) leaderSelector(base labels.Set) string {
+	req, err := labels.NewRequirement(c.OpConfig.PodRoleLabel, selection.In, []string{string(Primary), string(Master)})
+	if err != nil {
+		return labels.Merge(base, labels.Set{c.OpConfig.PodRoleLabel: string(Primary)}).String()
+	}
+	return labels.SelectorFromSet(base).Add(*req).String()
 }
 
 func (c *Cluster) dnsName(role PostgresRole) string {

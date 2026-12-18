@@ -15,7 +15,9 @@ type PostgresRole string
 
 const (
 	// spilo roles
+	// leader role; pods are labelled "primary", images of major 18 use "master"
 	Master  PostgresRole = "master"
+	Primary PostgresRole = "primary"
 	Replica PostgresRole = "replica"
 
 	// roles returned by Patroni cluster endpoint

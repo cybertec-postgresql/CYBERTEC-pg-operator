@@ -91,9 +91,9 @@ spec:
 #          name: my-config-map
 
   enableShmVolume: true
-#  spiloRunAsUser: 101
-#  spiloRunAsGroup: 103
-#  spiloFSGroup: 103
+#  runAsUser: 101
+#  runAsGroup: 103
+#  fsGroup: 103
 #  podAnnotations:
 #    annotation.key: value
 #  serviceAnnotations:
@@ -198,9 +198,9 @@ spec:
 # file names can be also defined with absolute path, and will no longer be relative
 # to the "/tls/" path where the secret is being mounted by default, and "/tlsca/"
 # where the caSecret is mounted by default.
-# When TLS is enabled, also set spiloFSGroup parameter above to the relevant value.
+# When TLS is enabled, also set fsGroup parameter above to the relevant value.
 # if unknown, set it to 103 which is the usual value in the default spilo images.
-# In Openshift, there is no need to set spiloFSGroup/spilo_fsgroup.
+# In Openshift, there is no need to set fsGroup/fs_group.
 
 # Add node affinity support by allowing postgres pods to schedule only on nodes that
 # have label: "postgres-operator:enabled" set.

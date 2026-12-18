@@ -150,6 +150,7 @@ func (c *Controller) initOperatorConfig() {
 	}
 
 	c.opConfig = config.NewFromMap(configMapData)
+	c.mergeDeprecatedSecurityContext()
 	c.warnOnDeprecatedOperatorParameters()
 
 	if c.opConfig.SetMemoryRequestToLimit {
@@ -203,6 +204,26 @@ func (c *Controller) warnOnDeprecatedOperatorParameters() {
 		c.logger.Warningf("Operator configuration parameter 'sidecar_docker_images' is deprecated. " +
 			"Consider using 'sidecars' instead.")
 	}
+}
+
+// mergeDeprecatedSecurityContext copies the deprecated spilo_* values to the new
+// parameters. If both are set, the new one wins.
+func (c *Controller) mergeDeprecatedSecurityContext() {
+	r := &c.opConfig.Resources
+	merge := func(oldName, newName string, old, cur **int64) {
+		if *old == nil {
+			return
+		}
+		if *cur != nil {
+			c.logger.Warningf("operator parameter %q is deprecated and ignored, %q is set", oldName, newName)
+			return
+		}
+		c.logger.Warningf("operator parameter %q is deprecated. Consider setting %q instead", oldName, newName)
+		*cur = *old
+	}
+	merge("spilo_runasuser", "run_as_user", &r.SpiloRunAsUser, &r.RunAsUser)
+	merge("spilo_runasgroup", "run_as_group", &r.SpiloRunAsGroup, &r.RunAsGroup)
+	merge("spilo_fsgroup", "fs_group", &r.SpiloFSGroup, &r.FSGroup)
 }
 
 func compactValue(v string) string {
@@ -318,6 +339,7 @@ func (c *Controller) initController() {
 			c.logger.Fatalf("unable to read operator configuration: %v", err)
 		} else {
 			c.opConfig = c.importConfigurationFromCRD(&cfg.Configuration)
+			c.mergeDeprecatedSecurityContext()
 		}
 	} else {
 		c.initOperatorConfig()

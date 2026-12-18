@@ -637,7 +637,7 @@ class EndToEndTestCase(unittest.TestCase):
             # enable load balancer services
             pg_patch_tls = {
                 "spec": {
-                    "spiloFSGroup": 103,
+                    "fsGroup": 103,
                     "tls": {
                         "secretName": tls_secret
                     }

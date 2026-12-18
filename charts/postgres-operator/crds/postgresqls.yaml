@@ -675,12 +675,21 @@ spec:
                 items:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+              runAsUser:
+                type: integer
+              runAsGroup:
+                type: integer
+              fsGroup:
+                type: integer
               spiloRunAsUser:
                 type: integer
+                description: "Deprecated, use runAsUser instead"
               spiloRunAsGroup:
                 type: integer
+                description: "Deprecated, use runAsGroup instead"
               spiloFSGroup:
                 type: integer
+                description: "Deprecated, use fsGroup instead"
               seccompProfile:
                 type: object
                 description: "The seccomp options to use by the containers in this pod."

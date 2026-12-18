@@ -175,9 +175,10 @@ cluster:
   #        defaultUsers: false
 
   enableShmVolume: true
-  #  spiloRunAsUser: 101
-  #  spiloRunAsGroup: 103
-  #  spiloFSGroup: 103
+  #  (spiloRunAsUser, spiloRunAsGroup and spiloFSGroup are deprecated)
+  #  runAsUser: 101
+  #  runAsGroup: 103
+  #  fsGroup: 103
   #  podAnnotations:
   #    annotation.key: value
   #  serviceAnnotations:

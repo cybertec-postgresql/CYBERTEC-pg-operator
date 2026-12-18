@@ -849,9 +849,9 @@ func (c *Cluster) generatePodTemplate(
 	sharePgSocketWithSidecars *bool,
 	tolerationsSpec *[]v1.Toleration,
 	topologySpreadConstraintsSpec *[]v1.TopologySpreadConstraint,
-	spiloRunAsUser *int64,
-	spiloRunAsGroup *int64,
-	spiloFSGroup *int64,
+	runAsUser *int64,
+	runAsGroup *int64,
+	fsGroup *int64,
 	seccompProfile *v1.SeccompProfile,
 	nodeAffinity *v1.Affinity,
 	schedulerName *string,
@@ -874,16 +874,16 @@ func (c *Cluster) generatePodTemplate(
 	containers = append(containers, sidecarContainers...)
 	securityContext := v1.PodSecurityContext{}
 
-	if spiloRunAsUser != nil {
-		securityContext.RunAsUser = spiloRunAsUser
+	if runAsUser != nil {
+		securityContext.RunAsUser = runAsUser
 	}
 
-	if spiloRunAsGroup != nil {
-		securityContext.RunAsGroup = spiloRunAsGroup
+	if runAsGroup != nil {
+		securityContext.RunAsGroup = runAsGroup
 	}
 
-	if spiloFSGroup != nil {
-		securityContext.FSGroup = spiloFSGroup
+	if fsGroup != nil {
+		securityContext.FSGroup = fsGroup
 	}
 
 	securityContext.SeccompProfile = effectiveSeccompProfile(seccompProfile)
@@ -1498,19 +1498,19 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 	effectiveDockerImage := util.Coalesce(spec.DockerImage, c.OpConfig.DockerImage)
 
 	// determine the User, Group and FSGroup for the spilo pod
-	effectiveRunAsUser := c.OpConfig.Resources.SpiloRunAsUser
-	if spec.SpiloRunAsUser != nil {
-		effectiveRunAsUser = spec.SpiloRunAsUser
+	effectiveRunAsUser := c.OpConfig.Resources.RunAsUser
+	if spec.RunAsUser != nil {
+		effectiveRunAsUser = spec.RunAsUser
 	}
 
-	effectiveRunAsGroup := c.OpConfig.Resources.SpiloRunAsGroup
-	if spec.SpiloRunAsGroup != nil {
-		effectiveRunAsGroup = spec.SpiloRunAsGroup
+	effectiveRunAsGroup := c.OpConfig.Resources.RunAsGroup
+	if spec.RunAsGroup != nil {
+		effectiveRunAsGroup = spec.RunAsGroup
 	}
 
-	effectiveFSGroup := c.OpConfig.Resources.SpiloFSGroup
-	if spec.SpiloFSGroup != nil {
-		effectiveFSGroup = spec.SpiloFSGroup
+	effectiveFSGroup := c.OpConfig.Resources.FSGroup
+	if spec.FSGroup != nil {
+		effectiveFSGroup = spec.FSGroup
 	}
 
 	// Cluster-level override; falls nicht gesetzt, greift der RuntimeDefault-Fallback in effectiveSeccompProfile()
@@ -1913,9 +1913,9 @@ func (c *Cluster) generateRepoHostStatefulSet(spec *cpov1.PostgresSpec) (*appsv1
 	}
 
 	// determine the User, Group and FSGroup for the spilo pod
-	effectiveRunAsUser := c.OpConfig.Resources.SpiloRunAsUser
-	effectiveRunAsGroup := c.OpConfig.Resources.SpiloRunAsGroup
-	effectiveFSGroup := c.OpConfig.Resources.SpiloFSGroup
+	effectiveRunAsUser := c.OpConfig.Resources.RunAsUser
+	effectiveRunAsGroup := c.OpConfig.Resources.RunAsGroup
+	effectiveFSGroup := c.OpConfig.Resources.FSGroup
 	effectiveSeccompProfileType := spec.SeccompProfile
 	effectiveDockerImage := c.Spec.Backup.Pgbackrest.Image
 

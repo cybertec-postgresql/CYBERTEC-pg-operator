@@ -426,9 +426,9 @@ func (c *Cluster) generateConnectionPoolerPodTemplate(role PostgresRole) (
 	// securityContext.RunAsUser = &poolerRunAsUser
 	// securityContext.RunAsGroup = &poolerRunAsGroup
 
-	effectiveFSGroup := c.OpConfig.Resources.SpiloFSGroup
-	if spec.SpiloFSGroup != nil {
-		effectiveFSGroup = spec.SpiloFSGroup
+	effectiveFSGroup := c.OpConfig.Resources.FSGroup
+	if spec.FSGroup != nil {
+		effectiveFSGroup = spec.FSGroup
 	}
 	if effectiveFSGroup != nil {
 		securityContext.FSGroup = effectiveFSGroup

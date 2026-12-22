@@ -628,7 +628,8 @@ func (c *Cluster) compareStatefulSetWith(oldSts, newSts *appsv1.StatefulSet) *co
 		needsReplace = true
 		reasons = append(reasons, "new statefulset's volumeClaimTemplates contains different number of volumes to the old one")
 	}
-	for i := 0; i < len(oldSts.Spec.VolumeClaimTemplates); i++ {
+	// the lists differ in length when a pvc repository of the repo host is added or removed
+	for i := 0; i < len(oldSts.Spec.VolumeClaimTemplates) && i < len(newSts.Spec.VolumeClaimTemplates); i++ {
 		name := oldSts.Spec.VolumeClaimTemplates[i].Name
 		// Some generated fields like creationTimestamp make it not possible to use DeepCompare on ObjectMeta
 		if name != newSts.Spec.VolumeClaimTemplates[i].Name {

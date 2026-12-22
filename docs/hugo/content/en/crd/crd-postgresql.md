@@ -50,6 +50,7 @@ weight: 331
 | [postgresql](#postgresql)      | map     | false     | Enables the customisation of PostgreSQL settings and parameters |
 | [preparedDatabases](#prepareddatabases) | map     | false     | Allows you to define databases including owner, schemas and extension and have the operator generate them. item See [tutorial](https://github.com/cybertec-postgresql/CYBERTEC-operator-tutorials/tree/main/cluster-tutorials/prepared_databases) |
 | replicaServiceAnnotations      | map     | false     | Enables the definition of annotations for the Replica Service |
+| clusterPodsServiceAnnotations  | map     | false     | Enables the definition of annotations for the headless Service of the cluster pods |
 | [resources](#resources)        | map     | true      | CPU & Memory (Limit & Request) definition for the Postgres container |
 | ServiceAnnotations             | map     | false     | A map of key value pairs that gets attached as annotations to each Service created for the database. |
 | [sidecars](#sidecars)          | array   | false     | Enables the definition of custom sidecars |

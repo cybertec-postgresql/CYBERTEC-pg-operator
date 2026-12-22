@@ -108,10 +108,10 @@ func (c *Controller) ClusterLogs(namespace, name string) ([]*spec.LogEntry, erro
 
 	res := make([]*spec.LogEntry, 0)
 	for _, e := range cl.Walk() {
-		logEntry := e.(*spec.LogEntry)
+		logEntry := *e.(*spec.LogEntry) // a copy: the entry is in the log of the worker as well
 		logEntry.ClusterName = nil
 
-		res = append(res, logEntry)
+		res = append(res, &logEntry)
 	}
 
 	return res, nil
@@ -126,10 +126,10 @@ func (c *Controller) WorkerLogs(workerID uint32) ([]*spec.LogEntry, error) {
 
 	res := make([]*spec.LogEntry, 0)
 	for _, e := range lg.Walk() {
-		logEntry := e.(*spec.LogEntry)
+		logEntry := *e.(*spec.LogEntry) // a copy: the entry is in the log of the cluster as well
 		logEntry.Worker = nil
 
-		res = append(res, logEntry)
+		res = append(res, &logEntry)
 	}
 
 	return res, nil
@@ -142,13 +142,10 @@ func (c *Controller) Levels() []logrus.Level {
 
 // Fire is a logrus hook
 func (c *Controller) Fire(e *logrus.Entry) error {
-	var clusterName spec.NamespacedName
-
-	v, ok := e.Data["cluster-name"]
+	clusterName, ok := e.Data[cluster.LogFieldName].(spec.NamespacedName)
 	if !ok {
 		return nil
 	}
-	clusterName = v.(spec.NamespacedName)
 	c.clustersMu.RLock()
 	clusterRingLog, ok := c.clusterLogs[clusterName]
 	c.clustersMu.RUnlock()
@@ -163,9 +160,7 @@ func (c *Controller) Fire(e *logrus.Entry) error {
 		Message:     e.Message,
 	}
 
-	if v, hasWorker := e.Data["worker"]; hasWorker {
-		id := v.(uint32)
-
+	if id, hasWorker := e.Data["worker"].(uint32); hasWorker {
 		logEntry.Worker = &id
 	}
 	clusterRingLog.Insert(logEntry)
@@ -173,7 +168,9 @@ func (c *Controller) Fire(e *logrus.Entry) error {
 	if logEntry.Worker == nil {
 		return nil
 	}
-	c.workerLogs[*logEntry.Worker].Insert(logEntry) // workerLogs map is immutable. No need to lock it
+	if workerLog, ok := c.workerLogs[*logEntry.Worker]; ok { // workerLogs map is immutable. No need to lock it
+		workerLog.Insert(logEntry)
+	}
 
 	return nil
 }

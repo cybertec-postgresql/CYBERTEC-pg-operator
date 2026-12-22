@@ -189,6 +189,11 @@ These parameters are grouped directly under  the `spec` key in the manifest.
   This field overrides `serviceAnnotations` with the same key for the replica
   service if not empty.
 
+* **clusterPodsServiceAnnotations**
+  A map of key value pairs that gets attached as [annotations](https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/)
+  to the headless service of the cluster pods. This field overrides
+  `serviceAnnotations` with the same key for that service if not empty.
+
 * **enableShmVolume**
   Start a database pod without limitations on shm memory. By default Docker
   limit `/dev/shm` to `64M` (see e.g. the [docker

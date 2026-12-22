@@ -164,6 +164,10 @@ spec:
                           - resource
                     required:
                       - repo
+              clusterPodsServiceAnnotations:
+                type: object
+                additionalProperties:
+                  type: string
               connectionPooler:
                 type: object
                 properties:
@@ -361,6 +365,11 @@ spec:
                     - whenUnsatisfiable
                   type: object
                 type: array
+              labels:
+                type: object
+                nullable: true
+                additionalProperties:
+                  type: string
               logicalBackupSchedule:
                 type: string
                 pattern: '^(\d+|\*)(/\d+)?(\s+(\d+|\*)(/\d+)?){4}$'
@@ -373,6 +382,18 @@ spec:
                 type: object
                 additionalProperties:
                   type: string
+              monitor:
+                nullable: true
+                properties:
+                  image:
+                    type: string
+                  env:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
+                type: object
               nodeAffinity:
                 type: object
                 properties:

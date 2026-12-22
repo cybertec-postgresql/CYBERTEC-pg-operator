@@ -37,6 +37,9 @@ func (c *Controller) makeClusterConfig() cluster.Config {
 }
 
 func (c *Controller) clusterWorkerID(clusterName spec.NamespacedName) uint32 {
+	c.clusterWorkersMu.Lock()
+	defer c.clusterWorkersMu.Unlock()
+
 	workerID, ok := c.clusterWorkers[clusterName]
 	if ok {
 		return workerID

@@ -49,7 +49,8 @@ type Controller struct {
 	stopCh chan struct{}
 
 	controllerID     string
-	curWorkerID      uint32 //initialized with 0
+	clusterWorkersMu sync.Mutex // protects clusterWorkers and curWorkerID
+	curWorkerID      uint32     //initialized with 0
 	curWorkerCluster sync.Map
 	clusterWorkers   map[spec.NamespacedName]uint32
 	clustersMu       sync.RWMutex

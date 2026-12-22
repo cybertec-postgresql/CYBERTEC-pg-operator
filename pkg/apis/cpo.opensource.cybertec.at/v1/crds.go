@@ -492,6 +492,18 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 							},
 						},
 					},
+					"lifecycle": {
+						Type: "object",
+						Properties: map[string]apiextv1.JSONSchemaProps{
+							"phase": {
+								Type: "string",
+								Enum: []apiextv1.JSON{
+									{Raw: []byte(`""`)},
+									{Raw: []byte(`"stopped"`)},
+								},
+							},
+						},
+					},
 					"logicalBackupSchedule": {
 						Type:    "string",
 						Pattern: "^(\\d+|\\*)(/\\d+)?(\\s+(\\d+|\\*)(/\\d+)?){4}$",

@@ -293,6 +293,13 @@ func SameLogicalBackupJob(cur, new *batchv1.CronJob) (match bool, reason string)
 			newPgVersion, curPgVersion)
 	}
 
+	newSuspended := new.Spec.Suspend != nil && *new.Spec.Suspend
+	curSuspended := cur.Spec.Suspend != nil && *cur.Spec.Suspend
+	if newSuspended != curSuspended {
+		return false, fmt.Sprintf("new job's suspend %t does not match the current one %t",
+			newSuspended, curSuspended)
+	}
+
 	return true, ""
 }
 

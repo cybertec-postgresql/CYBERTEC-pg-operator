@@ -171,16 +171,25 @@ func generateSerialNumber() (*big.Int, error) {
 
 // Sync syncs the cluster, making sure the actual Kubernetes objects correspond to what is defined in the manifest.
 // Unlike the update, sync does not error out if some objects do not exist and takes care of creating them.
-func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
-	var err error
+func (c *Cluster) Sync(newSpec *cpov1.Postgresql) (err error) {
 	var syncErrors []error
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	oldSpec := c.Postgresql
+	previousStatus := newSpec.Status.PostgresClusterStatus
+	oldHibernated := isHibernationRequested(&oldSpec.Spec)
 	c.setSpec(newSpec)
 
 	defer func() {
+		if isHibernationRequested(&newSpec.Spec) {
+			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), c.derivedHibernationStatus())
+			return
+		}
+		if status, ok := c.wakeStatus(previousStatus, oldHibernated, &newSpec.Spec, cpov1.ClusterStatusSyncFailed, err != nil); ok {
+			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), status)
+			return
+		}
 		if err != nil {
 			c.logger.Warningf("error while syncing cluster state: %v", err)
 			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusSyncFailed)
@@ -261,6 +270,17 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 		}
 	}
 
+	waking := isWakeInProgress(previousStatus, oldHibernated, &newSpec.Spec)
+	podsReady := true
+	if waking {
+		ready, readyErr := c.postgresStatefulSetReady(&newSpec.Spec)
+		if readyErr != nil {
+			c.logger.Warningf("could not determine whether cluster pods are ready: %v", readyErr)
+			ready = false
+		}
+		podsReady = ready
+	}
+
 	// add or remove standby_cluster section from Patroni config depending on changes in standby section
 	if !reflect.DeepEqual(oldSpec.Spec.StandbyCluster, newSpec.Spec.StandbyCluster) {
 		if err := c.syncStandbyClusterConfiguration(); err != nil {
@@ -274,9 +294,9 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 		return err
 	}
 
-	// create a logical backup job unless we are running without pods or disable that feature explicitly
-	if c.Spec.EnableLogicalBackup && c.getNumberOfInstances(&c.Spec) > 0 {
-
+	// Reconcile logical backup jobs even while hibernated so their Suspend
+	// state follows the lifecycle phase.
+	if c.Spec.EnableLogicalBackup {
 		c.logger.Debug("syncing logical backup job")
 		if err = c.syncLogicalBackupJob(); err != nil {
 			err = fmt.Errorf("could not sync the logical backup job: %v", err)
@@ -293,10 +313,16 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 
 	// Check if Cluster has an Leader
 	needDBAccess := !(c.databaseAccessDisabled() || c.getNumberOfInstances(&newSpec.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress())
+	if needDBAccess && waking && !podsReady {
+		c.logger.Infof("cluster is waking up; skipping database access until pods are ready")
+		needDBAccess = false
+	}
 	leaderNotReady := false
-	if err := c.waitForLeader(60 * time.Second); err != nil {
-		c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
-		leaderNotReady = true
+	if needDBAccess {
+		if err := c.waitForLeader(60 * time.Second); err != nil {
+			c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
+			leaderNotReady = true
+		}
 	}
 	// create database objects unless we are running without pods or disabled that feature explicitly
 	if needDBAccess && !leaderNotReady {
@@ -332,14 +358,19 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	// 	}
 	// }
 
-	// sync connection pooler
-	if _, err = c.syncConnectionPooler(&oldSpec, newSpec, c.installLookupFunction); err != nil {
-		// return fmt.Errorf("could not sync connection pooler: %v", err)
+	// Sync the connection pooler even while hibernated so its replicas follow
+	// the lifecycle phase. Skip the lookup function while its pods are not
+	// ready yet.
+	lookupFunction := c.installLookupFunction
+	if waking && !podsReady {
+		lookupFunction = nil
+	}
+	if _, err = c.syncConnectionPooler(&oldSpec, newSpec, lookupFunction); err != nil {
 		err = fmt.Errorf("could not sync connection pooler: %v", err)
 		syncErrors = append(syncErrors, err)
 	}
 
-	if len(c.Spec.Streams) > 0 {
+	if len(c.Spec.Streams) > 0 && c.getNumberOfInstances(&newSpec.Spec) > 0 && (!waking || podsReady) {
 		c.logger.Debug("syncing streams")
 		if err = c.syncStreams(); err != nil {
 			err = fmt.Errorf("could not sync streams: %v", err)
@@ -350,7 +381,7 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	// If we are requested to replace database contents with a restore only do so after we have everything
 	// properly set up, but before we try to run the upgrade.
 	restoreId := newSpec.Spec.GetBackup().GetRestoreID()
-	if restoreId != "" && newSpec.Status.RestoreID != restoreId {
+	if restoreId != "" && newSpec.Status.RestoreID != restoreId && c.getNumberOfInstances(&newSpec.Spec) > 0 && (!waking || podsReady) {
 		if c.restoreInProgress() || c.Status.RestoreID != restoreId {
 			if err := c.processRestore(newSpec); err != nil {
 				return fmt.Errorf("restoring backup failed: %v", err)
@@ -359,8 +390,10 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	}
 
 	// Major version upgrade must only run after success of all earlier operations, must remain last item in sync
-	if err := c.majorVersionUpgrade(); err != nil {
-		c.logger.Errorf("major version upgrade failed: %v", err)
+	if c.getNumberOfInstances(&newSpec.Spec) > 0 && (!waking || podsReady) {
+		if err := c.majorVersionUpgrade(); err != nil {
+			c.logger.Errorf("major version upgrade failed: %v", err)
+		}
 	}
 
 	if len(syncErrors) > 0 {
@@ -589,8 +622,10 @@ func (c *Cluster) syncStatefulSet() error {
 			return fmt.Errorf("could not create missing statefulset: %v", err)
 		}
 
-		if err = c.waitStatefulsetPodsReady(); err != nil {
-			return fmt.Errorf("cluster is not ready: %v", err)
+		if !isHibernationRequested(&c.Spec) {
+			if err = c.waitStatefulsetPodsReady(); err != nil {
+				return fmt.Errorf("cluster is not ready: %v", err)
+			}
 		}
 
 		if len(pods) > 0 {
@@ -700,6 +735,14 @@ func (c *Cluster) syncStatefulSet() error {
 	pods, err = c.listPodsOfType(TYPE_POSTGRESQL)
 	if err != nil {
 		c.logger.Warnf("could not get list of pods to apply PostgreSQL parameters only to be set via Patroni API: %v", err)
+	}
+
+	// Hibernation is scaling down to zero; do not talk to terminating pods or
+	// try to recreate them.
+	if c.getNumberOfInstances(&c.Spec) <= 0 {
+		pods = nil
+		podsToRecreate = nil
+		switchoverCandidates = nil
 	}
 
 	requiredPgParameters := make(map[string]string)
@@ -1790,6 +1833,7 @@ func (c *Cluster) syncPgbackrestJob(forceRemove bool) error {
 									currentJob.Labels = job.Labels
 									currentJob.Annotations = job.Annotations
 									currentJob.Spec.Schedule = job.Spec.Schedule
+									currentJob.Spec.Suspend = job.Spec.Suspend
 									currentJob.Spec.JobTemplate.ObjectMeta.Labels = job.Spec.JobTemplate.ObjectMeta.Labels
 									currentJob.Spec.JobTemplate.Spec.Template.ObjectMeta.Labels = job.Spec.JobTemplate.Spec.Template.ObjectMeta.Labels
 									currentJob.Spec.JobTemplate.Spec.Template.Spec = job.Spec.JobTemplate.Spec.Template.Spec

@@ -435,6 +435,29 @@ if the `standby` key is present.
   TCP port on which the primary is listening for connections. Patroni will
   use `"5432"` if not set.
 
+## Lifecycle
+
+The optional `lifecycle` section controls cluster hibernation.
+
+```yaml
+lifecycle:
+  phase: "stopped"
+```
+
+* **phase**
+  Set to `"stopped"` to hibernate a running cluster. Remove the field or set it
+  to an empty string to wake a stopped cluster. The CRD accepts `""` and
+  `"stopped"`; no other values are valid.
+
+When `phase` is `"stopped"`, the operator scales the PostgreSQL StatefulSet and
+connection poolers to zero, suspends logical and pgBackRest backup CronJobs, and
+retains persistent volumes. Hibernation also scales to zero when `min_instances`
+is configured. The status is `Stopping` while pods are terminating and `Stopped`
+once they are gone. Configuration changes are still applied while stopping or
+stopped without waking the cluster. Remove `phase` or set it to an empty string
+to wake up; the status reports `Updating` until the pods are ready and `Running`
+afterwards.
+
 ## Volume properties
 
 Those parameters are grouped under the `volume` top-level key and define the

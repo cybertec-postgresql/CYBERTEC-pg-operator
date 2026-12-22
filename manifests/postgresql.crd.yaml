@@ -368,6 +368,16 @@ spec:
                     - whenUnsatisfiable
                   type: object
                 type: array
+              lifecycle:
+                description: LifecycleSpec describes the lifecycle state of a Postgres cluster.
+                properties:
+                  phase:
+                    description: LifecyclePhase describes the desired lifecycle state of a Postgres cluster.
+                    enum:
+                    - ""
+                    - stopped
+                    type: string
+                type: object
               logicalBackupSchedule:
                 type: string
                 pattern: '^(\d+|\*)(/\d+)?(\s+(\d+|\*)(/\d+)?){4}$'

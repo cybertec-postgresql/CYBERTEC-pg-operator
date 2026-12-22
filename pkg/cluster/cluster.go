@@ -483,11 +483,8 @@ func (c *Cluster) createPgbackrestRepoHostObjects(spec *cpov1.PostgresSpec) erro
 	}
 
 	// Ensure certs secret
-	if _, err := c.KubeClient.Secrets(c.Namespace).Get(context.TODO(), c.getPgbackrestCertSecretName(), metav1.GetOptions{}); err != nil {
-		if !k8sutil.ResourceNotFound(err) {
-			return fmt.Errorf("could not get pgbackrest secret: %v", err)
-		}
-		c.createPgbackrestCertSecret(c.getPgbackrestCertSecretName())
+	if err := c.syncPgbackrestCertSecret(false); err != nil {
+		return err
 	}
 
 	// Ensure Stateful set

@@ -1663,7 +1663,10 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 	topologySpreadConstraintsSpec := topologySpreadConstraints(&spec.TopologySpreadConstraints)
 	effectivePodPriorityClassName := util.Coalesce(spec.PodPriorityClassName, c.OpConfig.PodPriorityClassName)
 
-	podAnnotations := c.generatePodAnnotations(spec)
+	podAnnotations, err := c.withCertRenewalAnnotation(spec, c.generatePodAnnotations(spec))
+	if err != nil {
+		return nil, err
+	}
 
 	if spec.GetBackup().Pgbackrest != nil {
 		initContainers = append(initContainers, c.generatePgbackrestRestoreContainer(spec, repo_host_mode, volumeMounts, resourceRequirements, c.OpConfig.Resources.SpiloPrivileged, c.OpConfig.Resources.SpiloAllowPrivilegeEscalation, c.OpConfig.Resources.ReadOnlyRootFilesystem, generateCapabilities(c.OpConfig.AdditionalPodCapabilities)))
@@ -1921,10 +1924,11 @@ func (c *Cluster) generateRepoHostStatefulSet(spec *cpov1.PostgresSpec) (*appsv1
 	repoHostName := ""
 	volumeMounts := []v1.VolumeMount{}
 	if c.Spec.Backup.Pgbackrest.Repos != nil {
-		for i, repo := range c.Spec.Backup.Pgbackrest.Repos {
+		for _, repo := range c.Spec.Backup.Pgbackrest.Repos {
 			if repo.Storage == "pvc" {
-				repoHostMountPath = "/data/pgbackrest/repo" + fmt.Sprintf("%d", i+1)
-				repoHostName = "repo" + fmt.Sprintf("%d", i+1)
+				// the number in the name counts (volume claim template, backup job), not the position in the list
+				repoHostMountPath = "/data/pgbackrest/" + repo.Name
+				repoHostName = repo.Name
 				volumeMounts = append(volumeMounts, v1.VolumeMount{
 					Name:      repoHostName,
 					MountPath: repoHostMountPath,
@@ -1954,7 +1958,10 @@ func (c *Cluster) generateRepoHostStatefulSet(spec *cpov1.PostgresSpec) (*appsv1
 	topologySpreadConstraintsSpec := topologySpreadConstraints(&spec.TopologySpreadConstraints)
 	effectivePodPriorityClassName := util.Coalesce(spec.PodPriorityClassName, c.OpConfig.PodPriorityClassName)
 
-	podAnnotations := c.generatePodAnnotations(spec)
+	podAnnotations, err := c.withCertRenewalAnnotation(spec, c.generatePodAnnotations(spec))
+	if err != nil {
+		return nil, err
+	}
 
 	// generate pod template for the statefulset, based on the spilo container and sidecars
 	podTemplate, err = c.generatePodTemplate(
@@ -3296,7 +3303,7 @@ func (c *Cluster) generatePgbackrestConfigmap() (*v1.ConfigMap, error) {
 		repos := c.Postgresql.Spec.Backup.Pgbackrest.Repos
 
 		if len(repos) >= 1 {
-			for i, repo := range repos {
+			for _, repo := range repos {
 				switch repo.Storage {
 				case "pvc":
 					c.logger.Debugf("DEBUG_OUTPUT %s %s", c.clusterName().Name, c.Namespace)
@@ -3305,12 +3312,12 @@ func (c *Cluster) generatePgbackrestConfigmap() (*v1.ConfigMap, error) {
 					config += "\ntls-server-cert-file = /etc/pgbackrest/certs/pgbackrest-client.crt"
 					config += "\ntls-server-key-file = /etc/pgbackrest/certs/pgbackrest-client.key"
 					config += "\ntls-server-auth = " + c.clientCommonName() + "=*"
-					config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-host = " + c.clusterName().Name + "-pgbackrest-repo-host-0." + c.serviceName(ClusterPods) + "." + c.Namespace + ".svc." + c.OpConfig.ClusterDomain
-					config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-host-ca-file = /etc/pgbackrest/certs/pgbackrest.ca-roots"
-					config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-host-cert-file = /etc/pgbackrest/certs/pgbackrest-client.crt"
-					config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-host-key-file = /etc/pgbackrest/certs/pgbackrest-client.key"
-					config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-host-type = tls"
-					config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-host-user = postgres"
+					config += "\n" + repo.Name + "-host = " + c.clusterName().Name + "-pgbackrest-repo-host-0." + c.serviceName(ClusterPods) + "." + c.Namespace + ".svc." + c.OpConfig.ClusterDomain
+					config += "\n" + repo.Name + "-host-ca-file = /etc/pgbackrest/certs/pgbackrest.ca-roots"
+					config += "\n" + repo.Name + "-host-cert-file = /etc/pgbackrest/certs/pgbackrest-client.crt"
+					config += "\n" + repo.Name + "-host-key-file = /etc/pgbackrest/certs/pgbackrest-client.key"
+					config += "\n" + repo.Name + "-host-type = tls"
+					config += "\n" + repo.Name + "-host-user = postgres"
 
 				case "s3":
 					config += fmt.Sprintf("\n%s-%s-bucket = %s", repo.Name, repo.Storage, repo.Resource)
@@ -3350,19 +3357,26 @@ func (c *Cluster) generatePgbackrestConfigmap() (*v1.ConfigMap, error) {
 }
 
 func (c *Cluster) generatePgbackrestRepoHostConfigmap() (*v1.ConfigMap, error) {
-	// choose repo1 for log, because this will for sure exist, repo2 or an other not
-	config := "[global]\nlog-path = /data/pgbackrest/repo1/log"
+	repos := c.Postgresql.Spec.Backup.Pgbackrest.Repos
+	// the log goes to the first volume that is mounted
+	logRepo := "repo1"
+	for _, repo := range repos {
+		if repo.Storage == "pvc" {
+			logRepo = repo.Name
+			break
+		}
+	}
+	config := "[global]\nlog-path = /data/pgbackrest/" + logRepo + "/log"
 	config += "\ntls-server-address=*"
 	config += "\ntls-server-ca-file = /etc/pgbackrest/certs/pgbackrest.ca-roots"
 	config += "\ntls-server-cert-file = /etc/pgbackrest/certs/pgbackrest-repo-host.crt"
 	config += "\ntls-server-key-file = /etc/pgbackrest/certs/pgbackrest-repo-host.key"
 	config += "\ntls-server-auth = " + c.clientCommonName() + "=*"
 
-	repos := c.Postgresql.Spec.Backup.Pgbackrest.Repos
 	if len(repos) >= 1 {
-		for i, repo := range repos {
+		for _, repo := range repos {
 			if repo.Storage == "pvc" {
-				config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-path = /data/pgbackrest/repo" + fmt.Sprintf("%d", i+1)
+				config += "\n" + repo.Name + "-path = /data/pgbackrest/" + repo.Name
 			}
 		}
 		config += "\n[db]"

@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/constants"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/filesystems"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/k8sutil"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/volumes"
 )
 
@@ -48,9 +50,17 @@ func (c *Cluster) syncVolumes() error {
 			err = fmt.Errorf("could not sync persistent volume claims: %v", err)
 			return err
 		}
+		if err = c.syncRepoHostVolumeClaims(); err != nil {
+			err = fmt.Errorf("could not sync persistent volume claims of the repo host: %v", err)
+			return err
+		}
 	} else if c.OpConfig.StorageResizeMode == "pvc" {
 		if err = c.syncVolumeClaims(); err != nil {
 			err = fmt.Errorf("could not sync persistent volume claims: %v", err)
+			return err
+		}
+		if err = c.syncRepoHostVolumeClaims(); err != nil {
+			err = fmt.Errorf("could not sync persistent volume claims of the repo host: %v", err)
 			return err
 		}
 	} else if c.OpConfig.StorageResizeMode == "ebs" {
@@ -227,6 +237,7 @@ func (c *Cluster) syncEbsVolumes() error {
 	return nil
 }
 
+// listPersistentVolumeClaims returns the claims of the data volumes.
 func (c *Cluster) listPersistentVolumeClaims() ([]v1.PersistentVolumeClaim, error) {
 	ns := c.Namespace
 	listOptions := metav1.ListOptions{
@@ -238,7 +249,14 @@ func (c *Cluster) listPersistentVolumeClaims() ([]v1.PersistentVolumeClaim, erro
 	if err != nil {
 		return nil, fmt.Errorf("could not list of PersistentVolumeClaims: %v", err)
 	}
-	return pvcs.Items, nil
+	// the claims of the repo host carry the same labels but have their own size and life cycle
+	claims := make([]v1.PersistentVolumeClaim, 0, len(pvcs.Items))
+	for _, pvc := range pvcs.Items {
+		if !c.isRepoHostClaim(pvc.Name) {
+			claims = append(claims, pvc)
+		}
+	}
+	return claims, nil
 }
 
 func (c *Cluster) deletePersistentVolumeClaims() error {
@@ -262,28 +280,70 @@ func (c *Cluster) deletePersistentVolumeClaims() error {
 	return nil
 }
 
+// repoHostClaimName returns the name of the claim that the repo host statefulset creates for a pvc repository.
+func (c *Cluster) repoHostClaimName(repoName string) string {
+	return repoName + "-" + c.getPgbackrestRepoHostName() + "-0"
+}
+
+// isRepoHostClaim reports whether the claim belongs to the repo host of this cluster. The whole name is compared: the
+// one of cluster "db" is a part of the one of cluster "prod-db".
+func (c *Cluster) isRepoHostClaim(name string) bool {
+	repo, found := strings.CutSuffix(name, c.repoHostClaimName(""))
+	return found && regexp.MustCompile("^repo[1-4]$").MatchString(repo)
+}
+
 func (c *Cluster) deleteRepoHostPersistentVolumeClaims() error {
 	c.logger.Debugln("deleting PVCs for the repo-host")
 	pvcs, err := c.KubeClient.PersistentVolumeClaims(c.Namespace).List(context.TODO(), metav1.ListOptions{})
 	if err != nil {
-		c.logger.Errorf("could not list of PersistentVolumeClaims: %v", err)
+		return fmt.Errorf("could not list of PersistentVolumeClaims: %v", err)
 	}
 
+	deleted := 0
 	for _, pvc := range pvcs.Items {
-		if strings.Contains(pvc.Name, c.getPgbackrestRepoHostName()) {
-			c.logger.Debugf("deleting PVC %q", util.NameFromMeta(pvc.ObjectMeta))
-			if err := c.KubeClient.PersistentVolumeClaims(pvc.Namespace).Delete(context.TODO(), pvc.Name, c.deleteOptions); err != nil {
-				c.logger.Warningf("could not delete PersistentVolumeClaim: %v", err)
-			}
+		if !c.isRepoHostClaim(pvc.Name) {
+			continue
 		}
-
+		c.logger.Debugf("deleting PVC %q", util.NameFromMeta(pvc.ObjectMeta))
+		if err := c.KubeClient.PersistentVolumeClaims(pvc.Namespace).Delete(context.TODO(), pvc.Name, c.deleteOptions); err != nil {
+			c.logger.Warningf("could not delete PersistentVolumeClaim: %v", err)
+			continue
+		}
+		deleted++
 	}
-	if len(pvcs.Items) > 0 {
+	if deleted > 0 {
 		c.logger.Debugln("PVCs have been deleted")
 	} else {
 		c.logger.Debugln("no PVCs to delete")
 	}
 
+	return nil
+}
+
+// syncRepoHostVolumeClaims enlarges the claims of the pvc repositories to the size of their own volume.
+func (c *Cluster) syncRepoHostVolumeClaims() error {
+	if !specHasPgbackrestPVCRepo(&c.Spec) {
+		return nil
+	}
+	for _, repo := range c.Spec.Backup.Pgbackrest.Repos {
+		if repo.Storage != "pvc" {
+			continue
+		}
+		newQuantity, err := resource.ParseQuantity(repo.Volume.Size)
+		if err != nil {
+			return fmt.Errorf("could not parse volume size of %s: %v", repo.Name, err)
+		}
+		pvc, err := c.KubeClient.PersistentVolumeClaims(c.Namespace).Get(context.TODO(), c.repoHostClaimName(repo.Name), metav1.GetOptions{})
+		if k8sutil.ResourceNotFound(err) {
+			continue // the statefulset creates it with the right size
+		}
+		if err != nil {
+			return fmt.Errorf("could not get the persistent volume claim of %s: %v", repo.Name, err)
+		}
+		if err := c.resizeVolumeClaim(*pvc, newQuantity); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -297,22 +357,30 @@ func (c *Cluster) resizeVolumeClaims(newVolume cpov1.Volume) error {
 	if err != nil {
 		return fmt.Errorf("could not parse volume size: %v", err)
 	}
-	newSize := quantityToGigabyte(newQuantity)
 	for _, pvc := range pvcs {
-		volumeSize := quantityToGigabyte(pvc.Spec.Resources.Requests[v1.ResourceStorage])
-		if volumeSize >= newSize {
-			if volumeSize > newSize {
-				c.logger.Warningf("cannot shrink persistent volume")
-			}
-			continue
+		if err := c.resizeVolumeClaim(pvc, newQuantity); err != nil {
+			return err
 		}
-		pvc.Spec.Resources.Requests[v1.ResourceStorage] = newQuantity
-		c.logger.Debugf("updating persistent volume claim definition for volume %q", pvc.Name)
-		if _, err := c.KubeClient.PersistentVolumeClaims(pvc.Namespace).Update(context.TODO(), &pvc, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("could not update persistent volume claim: %q", err)
-		}
-		c.logger.Debugf("successfully updated persistent volume claim %q", pvc.Name)
 	}
+	return nil
+}
+
+// resizeVolumeClaim enlarges one claim (a claim can not shrink).
+func (c *Cluster) resizeVolumeClaim(pvc v1.PersistentVolumeClaim, newQuantity resource.Quantity) error {
+	newSize := quantityToGigabyte(newQuantity)
+	volumeSize := quantityToGigabyte(pvc.Spec.Resources.Requests[v1.ResourceStorage])
+	if volumeSize >= newSize {
+		if volumeSize > newSize {
+			c.logger.Warningf("cannot shrink persistent volume claim %q", pvc.Name)
+		}
+		return nil
+	}
+	pvc.Spec.Resources.Requests[v1.ResourceStorage] = newQuantity
+	c.logger.Debugf("updating persistent volume claim definition for volume %q", pvc.Name)
+	if _, err := c.KubeClient.PersistentVolumeClaims(pvc.Namespace).Update(context.TODO(), &pvc, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("could not update persistent volume claim: %q", err)
+	}
+	c.logger.Debugf("successfully updated persistent volume claim %q", pvc.Name)
 	return nil
 }
 

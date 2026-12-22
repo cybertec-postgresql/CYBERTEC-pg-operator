@@ -171,8 +171,7 @@ func generateSerialNumber() (*big.Int, error) {
 
 // Sync syncs the cluster, making sure the actual Kubernetes objects correspond to what is defined in the manifest.
 // Unlike the update, sync does not error out if some objects do not exist and takes care of creating them.
-func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
-	var err error
+func (c *Cluster) Sync(newSpec *cpov1.Postgresql) (err error) {
 	var syncErrors []error
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -180,6 +179,7 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 	oldSpec := c.Postgresql
 	c.setSpec(newSpec)
 
+	// err is the named result: the status has to follow what is returned, not the last step that assigned a local error
 	defer func() {
 		if err != nil {
 			c.logger.Warningf("error while syncing cluster state: %v", err)
@@ -353,13 +353,13 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) error {
 		}
 	}
 
+	if len(syncErrors) > 0 {
+		return fmt.Errorf("multiple sync errors: %v", syncErrors)
+	}
+
 	// Major version upgrade must only run after success of all earlier operations, must remain last item in sync
 	if err := c.majorVersionUpgrade(); err != nil {
 		c.logger.Errorf("major version upgrade failed: %v", err)
-	}
-
-	if len(syncErrors) > 0 {
-		return fmt.Errorf("multiple sync errors: %v", syncErrors)
 	}
 	return nil
 	// return err
@@ -1474,11 +1474,7 @@ func (c *Cluster) syncDatabases() error {
 
 	if len(createDatabases) > 0 {
 		// trigger creation of pooler objects in new database in syncConnectionPooler
-		if c.ConnectionPooler != nil {
-			for _, role := range [3]PostgresRole{Master, Replica, ClusterPods} {
-				c.ConnectionPooler[role].LookupFunction = false
-			}
-		}
+		c.resetPoolerLookupFunctions()
 	}
 
 	// set default privileges for prepared database
@@ -1500,6 +1496,16 @@ func (c *Cluster) syncDatabases() error {
 	}
 
 	return nil
+}
+
+// resetPoolerLookupFunctions makes syncConnectionPooler install the lookup function again. Only the roles that had a
+// sync have an entry.
+func (c *Cluster) resetPoolerLookupFunctions() {
+	for _, pooler := range c.ConnectionPooler {
+		if pooler != nil {
+			pooler.LookupFunction = false
+		}
+	}
 }
 
 func (c *Cluster) syncPreparedDatabases() error {
@@ -1707,6 +1713,10 @@ func (c *Cluster) syncPgbackrestRepoHostConfig(spec *cpov1.PostgresSpec) error {
 			c.logger.Infof("No pgbackrest repository host configured, deleting")
 			return c.deletePgbackrestRepoHostObjects()
 		}
+	}
+
+	if err := c.syncPgbackrestCertSecret(true); err != nil {
+		return err
 	}
 
 	desiredSts, err := c.generateRepoHostStatefulSet(spec)
@@ -2048,86 +2058,4 @@ func ByteMap(m *map[string][]byte) {
 	if m != nil && *m == nil {
 		*m = make(map[string][]byte)
 	}
-}
-
-func (c *Cluster) createPgbackrestCertSecret(secretname string) error {
-	c.logger.Info("creating PVC secret")
-	c.setProcessName("creating PVC secret")
-	generatedKey := make([]byte, 16)
-	rand.Read(generatedKey)
-
-	// Save the CA and generate a TLS client certificate for the entire cluster.
-
-	// The server verifies its "tls-server-auth" option contains the common
-	// name (CN) of the certificate presented by a client. The entire
-	// cluster uses a single client certificate so the "tls-server-auth"
-	// option can stay the same when PostgreSQL instances and repository
-	// hosts are added or removed.
-	leaf := &LeafCertificate{}
-	commonName := c.clientCommonName()
-	mainServiceName := "*." + c.clusterName().Name + "." + c.Namespace + ".svc." + c.OpConfig.ClusterDomain
-	auxServiceName := "*." + c.serviceName(ClusterPods) + "." + c.Namespace + ".svc." + c.OpConfig.ClusterDomain
-	dnsNames := []string{commonName, mainServiceName, auxServiceName}
-
-	inRoot := &RootCertificateAuthority{}
-	inRoot, err := NewRootCertificateAuthority()
-	if err != nil {
-		c.logger.Errorf("Error in certificate creation %v", err)
-	}
-
-	leaf, err = inRoot.GenerateLeafCertificate(commonName, dnsNames, false)
-
-	if err != nil {
-		c.logger.Errorf("could not generate root certificate %s", err)
-	}
-	var tsl_certAuthoritySecretKey, tsl_certClientPrivateKeySecretKey, tsl_certClientSecretKey, tsl_certRepoPrivateKeySecretKey, tsl_certRepoSecretKey []byte
-
-	if err == nil {
-		tsl_certAuthoritySecretKey, err = certFile(inRoot.Certificate)
-	}
-	if err == nil {
-		tsl_certClientPrivateKeySecretKey, err = certFile(leaf.PrivateKey)
-	}
-	if err == nil {
-		tsl_certClientSecretKey, _ = certFile(leaf.Certificate)
-	}
-
-	repo_leaf := &LeafCertificate{}
-	repo_leaf, err = inRoot.GenerateLeafCertificate(commonName, dnsNames, true)
-
-	if err == nil {
-		tsl_certRepoPrivateKeySecretKey, err = certFile(repo_leaf.PrivateKey)
-	}
-	if err == nil {
-		tsl_certRepoSecretKey, err = certFile(repo_leaf.Certificate)
-	}
-	if err != nil {
-		c.logger.Errorf("Error in certificate creation %v", err)
-	}
-	generatedSecret := v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretname,
-			Namespace: c.Namespace,
-		},
-		Type: v1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"key":                         []byte(fmt.Sprintf("%x", generatedKey)),
-			certAuthoritySecretKey:        tsl_certAuthoritySecretKey,
-			certClientPrivateKeySecretKey: tsl_certClientPrivateKeySecretKey,
-			certClientSecretKey:           tsl_certClientSecretKey,
-			certRepoPrivateKeySecretKey:   tsl_certRepoPrivateKeySecretKey,
-			certRepoSecretKey:             tsl_certRepoSecretKey,
-		},
-	}
-	secret, err := c.KubeClient.Secrets(generatedSecret.Namespace).Create(context.TODO(), &generatedSecret, metav1.CreateOptions{})
-	if err == nil {
-		c.Secrets[secret.UID] = secret
-		c.logger.Debugf("created new secret %s, namespace: %s, uid: %s", util.NameFromMeta(secret.ObjectMeta), generatedSecret.Namespace, secret.UID)
-	} else {
-		if !k8sutil.ResourceAlreadyExists(err) {
-			return fmt.Errorf("could not create secret for PVC %s: in namespace %s: %v", util.NameFromMeta(secret.ObjectMeta), generatedSecret.Namespace, err)
-		}
-	}
-
-	return nil
 }

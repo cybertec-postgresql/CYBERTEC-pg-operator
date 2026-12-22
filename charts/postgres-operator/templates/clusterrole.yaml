@@ -252,6 +252,7 @@ rules:
     - create
     - delete
     - patch
+    - update
 # to grant permission to create events to the postgres-pod service account
 - apiGroups:
     - ""

@@ -72,7 +72,11 @@ cluster:
       - host      all             all                 127.0.0.1/32    scram-sha-256
       - hostssl   all             +cpo_pam            ::1/128         pam
       - host      all             all                 ::1/128         scram-sha-256
+      # the replication user is replication_username of the operator: "standby" in the operator chart, "cpo_replication"
+      # as default of the CRD. A rule for a user that does not exist has no effect.
+      - local     replication     standby                             trust
       - local     replication     cpo_replication                     trust
+      - hostssl   replication     standby             all             scram-sha-256
       - hostssl   replication     cpo_replication     all             scram-sha-256
       - hostnossl all             all                 all             reject
       - hostssl   all             all                 all             scram-sha-256

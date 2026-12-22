@@ -729,6 +729,7 @@ spec:
                           recoveryEventType:
                             type: string
               tde:
+                type: object
                 nullable: true
                 properties:
                   enable:

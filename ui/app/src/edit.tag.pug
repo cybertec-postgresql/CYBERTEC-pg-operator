@@ -129,7 +129,7 @@ edit
         if (i.metadata.managedFields) { delete i.metadata.managedFields }
 
         this.update()
-        this.refs.yamlNice.innerHTML = yamlParser.dump(i.postgresql, {sortKeys: true})
+        this.refs.yamlNice.textContent = yamlParser.dump(i.postgresql, {sortKeys: true})
 
         // Output data:
         const o = this.editableProperties = { spec: {} }
@@ -216,6 +216,6 @@ edit
     })
 
     this.on('updated', () => {
-      this.refs.yamlEditable.innerHTML = this.editablePropertiesPreview
+      this.refs.yamlEditable.textContent = this.editablePropertiesPreview
       Prism.highlightAll()
     })

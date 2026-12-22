@@ -58,9 +58,16 @@ func (c *Controller) ClusterDatabasesMap() map[string][]string {
 	return m
 }
 
-// TeamClusterList returns team-clusters map
+// TeamClusterList returns a copy of the team-clusters map
 func (c *Controller) TeamClusterList() map[string][]spec.NamespacedName {
-	return c.teamClusters
+	c.clustersMu.RLock()
+	defer c.clustersMu.RUnlock()
+
+	teamClusters := make(map[string][]spec.NamespacedName, len(c.teamClusters))
+	for team, clusters := range c.teamClusters {
+		teamClusters[team] = append([]spec.NamespacedName(nil), clusters...)
+	}
+	return teamClusters
 }
 
 // GetConfig returns controller config

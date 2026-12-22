@@ -161,6 +161,12 @@ spec:
                             type: string
                           region:
                             type: string
+                          account:
+                            type: string
+                          key:
+                            type: string
+                          keyType:
+                            type: string
                         required:
                           - storage
                           - resource
@@ -343,6 +349,24 @@ spec:
                         value is 1 and 0 is not allowed.'
                       format: int32
                       type: integer
+                    matchLabelKeys:
+                      description: Keys of the pod labels that select the
+                        pods over which the spreading is calculated.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    minDomains:
+                      description: Minimum number of eligible topology domains.
+                      format: int32
+                      type: integer
+                    nodeAffinityPolicy:
+                      description: How nodeAffinity and nodeSelector of the
+                        pod are treated, Honor or Ignore.
+                      type: string
+                    nodeTaintsPolicy:
+                      description: How node taints are treated, Honor or Ignore.
+                      type: string
                     topologyKey:
                       description: TopologyKey is the key of node labels.
                         Nodes that have a label with this key and identical
@@ -399,6 +423,8 @@ spec:
                 nullable: true
                 properties:
                   image:
+                    type: string
+                  customQueries:
                     type: string
                   env:
                     type: array
@@ -510,6 +536,36 @@ spec:
                     type: object
                     additionalProperties:
                       type: string
+                  log:
+                    type: object
+                    properties:
+                      type:
+                        type: string
+                        enum:
+                          - "plain"
+                          - "json"
+                      level:
+                        type: string
+                        enum:
+                          - "DEBUG"
+                          - "INFO"
+                          - "WARNING"
+                          - "ERROR"
+                          - "CRITICAL"
+                      traceback_level:
+                        type: string
+                        enum:
+                          - "DEBUG"
+                          - "INFO"
+                          - "WARNING"
+                          - "ERROR"
+                          - "CRITICAL"
+                      static_fields:
+                        type: object
+                        additionalProperties:
+                          type: string
+                      deduplicate_heartbeat_logs:
+                        type: boolean
                   loop_wait:
                     type: integer
                   maximum_lag_on_failover:
@@ -693,6 +749,8 @@ spec:
                   standby_host:
                     type: string
                   standby_port:
+                    type: string
+                  standby_primary_slot_name:
                     type: string
                 oneOf:
                 - required:
@@ -883,6 +941,8 @@ spec:
                     type: string
                   throughput:
                     type: integer
+                  type:
+                    type: string
               backup:
                 type: object
                 properties:
@@ -924,6 +984,12 @@ spec:
                             endpoint:
                               type: string
                             region:
+                              type: string
+                            account:
+                              type: string
+                            key:
+                              type: string
+                            keyType:
                               type: string
                             schedule:
                               type: object
@@ -978,6 +1044,8 @@ spec:
                                   type: string
                                 throughput:
                                   type: integer
+                                type:
+                                  type: string
                           required:
                             - name
                             - storage

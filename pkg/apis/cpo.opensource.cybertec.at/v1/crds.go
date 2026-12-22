@@ -1309,6 +1309,9 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 							"subPath": {
 								Type: "string",
 							},
+							"type": {
+								Type: "string",
+							},
 							"throughput": {
 								Type: "integer",
 							},
@@ -1475,6 +1478,9 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 																Type: "string",
 															},
 															"subPath": {
+																Type: "string",
+															},
+															"type": {
 																Type: "string",
 															},
 															"throughput": {
@@ -1668,6 +1674,9 @@ var OperatorConfigCRDResourceValidation = apiextv1.CustomResourceValidation{
 					"enable_shm_volume": {
 						Type: "boolean",
 					},
+					"enable_pgversion_env_var": {
+						Type: "boolean",
+					},
 					"enable_spilo_wal_path_compat": {
 						Type: "boolean",
 					},
@@ -1831,7 +1840,13 @@ var OperatorConfigCRDResourceValidation = apiextv1.CustomResourceValidation{
 							"enable_pod_antiaffinity": {
 								Type: "boolean",
 							},
+							"enable_persistent_volume_claim_deletion": {
+								Type: "boolean",
+							},
 							"enable_pod_disruption_budget": {
+								Type: "boolean",
+							},
+							"enable_liveness_probe": {
 								Type: "boolean",
 							},
 							"enable_readiness_probe": {
@@ -2013,6 +2028,9 @@ var OperatorConfigCRDResourceValidation = apiextv1.CustomResourceValidation{
 							},
 							"spilo_fsgroup": {
 								Type: "integer",
+							},
+							"container_readonly_root_filesystem": {
+								Type: "boolean",
 							},
 							"spilo_privileged": {
 								Type: "boolean",
@@ -2200,6 +2218,12 @@ var OperatorConfigCRDResourceValidation = apiextv1.CustomResourceValidation{
 								Type: "string",
 							},
 							"log_s3_bucket": {
+								Type: "string",
+							},
+							"wal_gs_bucket": {
+								Type: "string",
+							},
+							"wal_az_storage_account": {
 								Type: "string",
 							},
 							"wal_s3_bucket": {

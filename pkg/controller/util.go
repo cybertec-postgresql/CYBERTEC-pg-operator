@@ -62,11 +62,10 @@ func (c *Controller) createOperatorCRD(desiredCrd *apiextv1.CustomResourceDefini
 		if _, err := c.KubeClient.CustomResourceDefinitions().Create(context.TODO(), desiredCrd, metav1.CreateOptions{}); err != nil {
 			return fmt.Errorf("could not create customResourceDefinition %q: %v", desiredCrd.Name, err)
 		}
-	}
-	if err != nil {
-		c.logger.Errorf("could not get customResourceDefinition %q: %v", desiredCrd.Name, err)
-	}
-	if crd != nil {
+		c.logger.Infof("customResourceDefinition %q has been registered", desiredCrd.Name)
+	} else if err != nil {
+		return fmt.Errorf("could not get customResourceDefinition %q: %v", desiredCrd.Name, err)
+	} else {
 		c.logger.Infof("customResourceDefinition %q is already registered and will only be updated", crd.Name)
 		// copy annotations and labels from existing CRD since we do not define them
 		desiredCrd.Annotations = crd.Annotations
@@ -79,8 +78,6 @@ func (c *Controller) createOperatorCRD(desiredCrd *apiextv1.CustomResourceDefini
 			context.TODO(), crd.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
 			return fmt.Errorf("could not update customResourceDefinition %q: %v", crd.Name, err)
 		}
-	} else {
-		c.logger.Infof("customResourceDefinition %q has been registered", crd.Name)
 	}
 
 	return wait.Poll(c.config.CRDReadyWaitInterval, c.config.CRDReadyWaitTimeout, func() (bool, error) {
@@ -244,8 +241,7 @@ func (c *Controller) getInfrastructureRoles(
 
 	for _, r := range roles {
 		if _, exists := uniqRoles[r.Name]; exists {
-			msg := "conflicting infrastructure roles: roles[%s] = (%q, %q)"
-			c.logger.Debugf(msg, r.Name, uniqRoles[r.Name], r)
+			c.logger.Debugf("conflicting infrastructure roles: %q is defined more than once", r.Name)
 		}
 
 		uniqRoles[r.Name] = r
@@ -295,8 +291,10 @@ func (c *Controller) getInfrastructureRole(
 	secretData := infraRolesSecret.Data
 
 	if infraRole.Template {
+		// the loop deletes the keys that it has read
+		maxRoles := len(secretData)
 	Users:
-		for i := 1; i <= len(secretData); i++ {
+		for i := 1; i <= maxRoles; i++ {
 			properties := []string{
 				infraRole.UserKey,
 				infraRole.PasswordKey,
@@ -306,7 +304,7 @@ func (c *Controller) getInfrastructureRole(
 			for _, p := range properties {
 				key := fmt.Sprintf("%s%d", p, i)
 				if val, present := secretData[key]; !present {
-					if p == "user" {
+					if p == infraRole.UserKey {
 						// exit when the user name with the next sequence id is
 						// absent
 						break Users
@@ -314,11 +312,11 @@ func (c *Controller) getInfrastructureRole(
 				} else {
 					s := string(val)
 					switch p {
-					case "user":
+					case infraRole.UserKey:
 						t.Name = s
-					case "password":
+					case infraRole.PasswordKey:
 						t.Password = s
-					case "inrole":
+					case infraRole.RoleKey:
 						t.MemberOf = append(t.MemberOf, s)
 					default:
 						c.logger.Warningf("unknown key %q", p)
@@ -334,7 +332,7 @@ func (c *Controller) getInfrastructureRole(
 				roles = append(roles, t)
 			} else {
 				msg := "infrastructure role %q is not complete and ignored"
-				c.logger.Warningf(msg, t)
+				c.logger.Warningf(msg, t.Name)
 			}
 		}
 	} else {
@@ -353,7 +351,7 @@ func (c *Controller) getInfrastructureRole(
 
 		if !roleDescr.Valid() {
 			msg := "infrastructure role %q is not complete and ignored"
-			c.logger.Warningf(msg, roleDescr)
+			c.logger.Warningf(msg, roleDescr.Name)
 
 			return nil, nil
 		}
@@ -407,7 +405,9 @@ func (c *Controller) getInfrastructureRole(
 func (c *Controller) loadPostgresTeams() {
 	pgTeams, err := c.KubeClient.PostgresTeamsGetter.PostgresTeams(c.opConfig.WatchedNamespace).List(context.TODO(), metav1.ListOptions{})
 	if err != nil {
+		// keep the loaded teams, an empty list would remove all additional teams and members
 		c.logger.Errorf("could not list postgres team objects: %v", err)
+		return
 	}
 
 	c.pgTeamMap.Load(pgTeams)

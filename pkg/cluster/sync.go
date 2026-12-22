@@ -282,6 +282,10 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) (err error) {
 			err = fmt.Errorf("could not sync the logical backup job: %v", err)
 			return err
 		}
+	} else if !c.Spec.EnableLogicalBackup {
+		if err = c.deleteLogicalBackupJob(); err != nil && !k8sutil.ResourceNotFound(err) {
+			return fmt.Errorf("could not delete the logical backup job: %v", err)
+		}
 	}
 
 	c.logger.Debug("syncing pgbackrest jobs")
@@ -351,12 +355,9 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) (err error) {
 
 	// If we are requested to replace database contents with a restore only do so after we have everything
 	// properly set up, but before we try to run the upgrade.
-	restoreId := newSpec.Spec.GetBackup().GetRestoreID()
-	if restoreId != "" && newSpec.Status.RestoreID != restoreId {
-		if c.restoreInProgress() || c.Status.RestoreID != restoreId {
-			if err := c.processRestore(newSpec); err != nil {
-				return fmt.Errorf("restoring backup failed: %v", err)
-			}
+	if c.restoreNeeded(newSpec) {
+		if err := c.processRestore(newSpec); err != nil {
+			return fmt.Errorf("restoring backup failed: %v", err)
 		}
 	}
 
@@ -372,7 +373,7 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) (err error) {
 	// return err
 }
 
-func (c *Cluster) deletePgbackrestRepoHostObjects() error {
+func (c *Cluster) deletePgbackrestRepoHostObjects(keepVolumes bool) error {
 	c.setProcessName("Deleting pgbackrest repo-host")
 	c.logger.Info("Deleting pgbackrest repo-host")
 
@@ -387,7 +388,9 @@ func (c *Cluster) deletePgbackrestRepoHostObjects() error {
 	} else {
 		c.logger.Info("Repo-host pods are now deleted")
 	}
-	if err = c.deleteRepoHostPersistentVolumeClaims(); err != nil {
+	if keepVolumes {
+		c.logger.Info("Keeping the repo-host pvcs, their deletion is disabled")
+	} else if err = c.deleteRepoHostPersistentVolumeClaims(); err != nil {
 		c.logger.Errorf("Could not delete Pgbackrest repo-host pvc %v", err)
 	} else {
 		c.logger.Info("Repo-host pvcs are now deleted")
@@ -442,6 +445,7 @@ func (c *Cluster) syncService(role PostgresRole) error {
 			c.Services[role] = updatedSvc
 			c.logger.Infof("%s service %q is in the desired state now", role, util.NameFromMeta(desiredSvc.ObjectMeta))
 		}
+		c.rememberServiceAnnotations(desiredSvc)
 		return nil
 	}
 	if !k8sutil.ResourceNotFound(err) {
@@ -574,6 +578,10 @@ func (c *Cluster) syncStatefulSet() error {
 				c.Spec.Sidecars = append(c.Spec.Sidecars, *exporterSidecar)
 			}
 		}
+	}
+
+	if err := c.ensureStatefulSetDependencies(); err != nil {
+		return err
 	}
 
 	// NB: Be careful to consider the codepath that acts on podsRollingUpdateRequired before returning early.
@@ -1074,6 +1082,7 @@ func (c *Cluster) syncSecrets() error {
 	generatedSecrets := c.generateUserSecrets()
 	retentionUsers := make([]string, 0)
 	currentTime := time.Now()
+	failedSecrets := make([]string, 0)
 
 	for secretUsername, generatedSecret := range generatedSecrets {
 		secret, err := c.KubeClient.Secrets(generatedSecret.Namespace).Create(context.TODO(), generatedSecret, metav1.CreateOptions{})
@@ -1084,11 +1093,15 @@ func (c *Cluster) syncSecrets() error {
 		}
 		if k8sutil.ResourceAlreadyExists(err) {
 			if err = c.updateSecret(secretUsername, generatedSecret, &retentionUsers, currentTime); err != nil {
-				c.logger.Warningf("syncing secret %s failed: %v", util.NameFromMeta(secret.ObjectMeta), err)
+				// the user still has the newly generated password, which must not reach the database
+				failedSecrets = append(failedSecrets, fmt.Sprintf("%s: %v", util.NameFromMeta(generatedSecret.ObjectMeta), err))
 			}
 		} else {
 			return fmt.Errorf("could not create secret for user %s: in namespace %s: %v", secretUsername, generatedSecret.Namespace, err)
 		}
+	}
+	if len(failedSecrets) > 0 {
+		return fmt.Errorf("could not sync existing secrets: %s", strings.Join(failedSecrets, "; "))
 	}
 
 	// remove rotation users that exceed the retention interval
@@ -1718,7 +1731,7 @@ func (c *Cluster) syncPgbackrestRepoHostConfig(spec *cpov1.PostgresSpec) error {
 		c.logger.Infof("Found existing pgbackrest repository")
 		if !repoNeeded {
 			c.logger.Infof("No pgbackrest repository host configured, deleting")
-			return c.deletePgbackrestRepoHostObjects()
+			return c.deletePgbackrestRepoHostObjects(false)
 		}
 	}
 
@@ -1862,6 +1875,39 @@ func (c *Cluster) removeLegacyBackupSchedules(repos, schedules []string) error {
 		opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &job.UID}}
 		if err := jobs.Delete(context.TODO(), job.Name, opts); err != nil && !k8sutil.ResourceNotFound(err) {
 			return fmt.Errorf("removing legacy schedule %s: %w", job.Name, err)
+		}
+	}
+	return nil
+}
+
+// ensureStatefulSetDependencies creates the objects that the pods refer to and that Create did not get to.
+func (c *Cluster) ensureStatefulSetDependencies() error {
+	if c.Spec.TDE != nil && c.Spec.TDE.Enable {
+		_, err := c.KubeClient.Secrets(c.Namespace).Get(context.TODO(), c.getTDESecretName(), metav1.GetOptions{})
+		if k8sutil.ResourceNotFound(err) {
+			// a new key cannot open existing data
+			claims, err := c.listPersistentVolumeClaims()
+			if err != nil {
+				return err
+			}
+			if len(claims) > 0 {
+				return fmt.Errorf("the TDE secret %q is missing, but the cluster already has data volumes: restore the secret", c.getTDESecretName())
+			}
+			if err := c.createTDESecret(); err != nil {
+				return fmt.Errorf("could not create the TDE secret: %v", err)
+			}
+		} else if err != nil {
+			return fmt.Errorf("could not get the TDE secret: %v", err)
+		}
+	}
+
+	if specHasPgbackrestClone(&c.Spec) {
+		_, err := c.KubeClient.ConfigMaps(c.Namespace).Get(context.TODO(), c.getPgbackrestCloneConfigmapName(), metav1.GetOptions{})
+		if k8sutil.ResourceNotFound(err) {
+			err = c.createPgbackrestCloneConfig()
+		}
+		if err != nil {
+			return fmt.Errorf("could not ensure the pgbackrest clone config: %v", err)
 		}
 	}
 	return nil

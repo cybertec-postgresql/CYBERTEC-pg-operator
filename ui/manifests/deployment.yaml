@@ -80,6 +80,12 @@ spec:
                     "13"
                   ]
                 }
+            # With OAuth (AUTHORIZE_URL) a random key for the session cookies is required:
+            # - name: SECRET_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: <secret with a random key>
+            #       key: secret-key
             # Exemple of settings to make snapshot view working in the ui when using AWS
             # - name: WALE_S3_ENDPOINT
             #   value: https+path://s3.us-east-1.amazonaws.com:443

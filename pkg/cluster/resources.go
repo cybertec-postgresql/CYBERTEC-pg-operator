@@ -348,6 +348,10 @@ func (c *Cluster) deleteStatefulSet() error {
 		return fmt.Errorf("could not delete pods: %v", err)
 	}
 
+	if c.keepVolumesOnDelete() {
+		c.logger.Infof("keeping the persistent volume claims, their deletion is disabled")
+		return nil
+	}
 	if err := c.deletePersistentVolumeClaims(); err != nil {
 		return fmt.Errorf("could not delete PersistentVolumeClaims: %v", err)
 	}
@@ -365,7 +369,16 @@ func (c *Cluster) createService(role PostgresRole) (*v1.Service, error) {
 	}
 
 	c.Services[role] = service
+	c.rememberServiceAnnotations(serviceSpec)
 	return service, nil
+}
+
+// rememberServiceAnnotations records the annotations a service has got from the operator.
+func (c *Cluster) rememberServiceAnnotations(service *v1.Service) {
+	if c.serviceAnnotations == nil {
+		c.serviceAnnotations = map[string]map[string]string{}
+	}
+	c.serviceAnnotations[service.Name] = service.Annotations
 }
 
 func (c *Cluster) updateService(role PostgresRole, oldService *v1.Service, newService *v1.Service) (*v1.Service, error) {
@@ -379,8 +392,17 @@ func (c *Cluster) updateService(role PostgresRole, oldService *v1.Service, newSe
 	serviceName := util.NameFromMeta(oldService.ObjectMeta)
 
 	// update the service annotation in order to propagate ELB notation.
-	if len(newService.ObjectMeta.Annotations) > 0 {
-		if annotationsPatchData, err := metaAnnotationsPatch(newService.ObjectMeta.Annotations); err == nil {
+	annotations := make(map[string]interface{}, len(newService.ObjectMeta.Annotations))
+	// null deletes a key. Only the ones set by the operator are deleted: others belong to load balancer controllers
+	for key := range c.serviceAnnotations[newService.Name] {
+		annotations[key] = nil
+	}
+	for key, value := range newService.ObjectMeta.Annotations {
+		annotations[key] = value
+	}
+	if len(annotations) > 0 {
+		patch := map[string]interface{}{"metadata": map[string]interface{}{"annotations": annotations}}
+		if annotationsPatchData, err := json.Marshal(patch); err == nil {
 			_, err = c.KubeClient.Services(serviceName.Namespace).Patch(
 				context.TODO(),
 				serviceName.Name,
@@ -427,8 +449,8 @@ func (c *Cluster) updateService(role PostgresRole, oldService *v1.Service, newSe
 func (c *Cluster) deleteService(role PostgresRole) error {
 	c.logger.Debugf("deleting service %s", role)
 
-	service, ok := c.Services[role]
-	if !ok {
+	service := c.Services[role]
+	if service == nil {
 		c.logger.Debugf("No service for %s role was found, nothing to delete", role)
 		return nil
 	}
@@ -662,9 +684,11 @@ func (c *Cluster) patchLogicalBackupJob(newJob *batchv1.CronJob) error {
 
 func (c *Cluster) deleteLogicalBackupJob() error {
 
-	c.logger.Info("removing the logical backup job")
-
-	return c.KubeClient.CronJobsGetter.CronJobs(c.Namespace).Delete(context.TODO(), c.getLogicalBackupJobName(), c.deleteOptions)
+	err := c.KubeClient.CronJobsGetter.CronJobs(c.Namespace).Delete(context.TODO(), c.getLogicalBackupJobName(), c.deleteOptions)
+	if err == nil {
+		c.logger.Info("the logical backup job has been removed")
+	}
+	return err
 }
 
 // GetServiceMaster returns cluster's kubernetes master Service

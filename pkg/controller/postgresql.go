@@ -27,12 +27,25 @@ import (
 
 func (c *Controller) clusterResync(stopCh <-chan struct{}, wg *sync.WaitGroup) {
 	defer wg.Done()
-	ticker := time.NewTicker(c.opConfig.ResyncPeriod)
+	syncTicker := time.NewTicker(c.opConfig.ResyncPeriod)
+	defer syncTicker.Stop()
+
+	// a sync covers the failed clusters as well: only a shorter repair period needs its own ticker
+	var repairCh <-chan time.Time
+	if c.opConfig.RepairPeriod > 0 && c.opConfig.RepairPeriod < c.opConfig.ResyncPeriod {
+		repairTicker := time.NewTicker(c.opConfig.RepairPeriod)
+		defer repairTicker.Stop()
+		repairCh = repairTicker.C
+	}
 
 	for {
 		select {
-		case <-ticker.C:
-			if err := c.clusterListAndSync(); err != nil {
+		case <-syncTicker.C:
+			if err := c.clusterListAndQueue(EventSync); err != nil {
+				c.logger.Errorf("could not list clusters: %v", err)
+			}
+		case <-repairCh:
+			if err := c.clusterListAndQueue(EventRepair); err != nil {
 				c.logger.Errorf("could not list clusters: %v", err)
 			}
 		case <-stopCh:
@@ -48,7 +61,7 @@ func (c *Controller) listClusters(options metav1.ListOptions) (*cpov1.Postgresql
 	// TODO: use the SharedInformer cache instead of quering Kubernetes API directly.
 	list, err := c.KubeClient.PostgresqlsGetter.Postgresqls(c.opConfig.WatchedNamespace).List(context.TODO(), options)
 	if err != nil {
-		c.logger.Errorf("could not list postgresql objects: %v", err)
+		return nil, fmt.Errorf("could not list postgresql objects: %v", err)
 	}
 	if c.controllerID != "" {
 		c.logger.Debugf("watch only clusters with controllerID %q", c.controllerID)
@@ -59,35 +72,16 @@ func (c *Controller) listClusters(options metav1.ListOptions) (*cpov1.Postgresql
 		}
 	}
 
-	return &pgList, err
+	return &pgList, nil
 }
 
-// clusterListAndSync lists all manifests and decides whether to run the sync or repair.
-func (c *Controller) clusterListAndSync() error {
-	var (
-		err   error
-		event EventType
-	)
-
-	currentTime := time.Now().Unix()
-	timeFromPreviousSync := currentTime - atomic.LoadInt64(&c.lastClusterSyncTime)
-	timeFromPreviousRepair := currentTime - atomic.LoadInt64(&c.lastClusterRepairTime)
-
-	if timeFromPreviousSync >= int64(c.opConfig.ResyncPeriod.Seconds()) {
-		event = EventSync
-	} else if timeFromPreviousRepair >= int64(c.opConfig.RepairPeriod.Seconds()) {
-		event = EventRepair
+// clusterListAndQueue lists all manifests and queues a sync or repair for them.
+func (c *Controller) clusterListAndQueue(event EventType) error {
+	list, err := c.listClusters(metav1.ListOptions{ResourceVersion: "0"})
+	if err != nil {
+		return err
 	}
-	if event != "" {
-		var list *cpov1.PostgresqlList
-		if list, err = c.listClusters(metav1.ListOptions{ResourceVersion: "0"}); err != nil {
-			return err
-		}
-		c.queueEvents(list, event)
-	} else {
-		c.logger.Infof("not enough time passed since the last sync (%v seconds) or repair (%v seconds)",
-			timeFromPreviousSync, timeFromPreviousRepair)
-	}
+	c.queueEvents(list, event)
 	return nil
 }
 
@@ -125,11 +119,8 @@ func (c *Controller) queueEvents(list *cpov1.PostgresqlList, event EventType) {
 	} else {
 		c.logger.Infof("no clusters running")
 	}
-	if event == EventRepair || event == EventSync {
-		atomic.StoreInt64(&c.lastClusterRepairTime, time.Now().Unix())
-		if event == EventSync {
-			atomic.StoreInt64(&c.lastClusterSyncTime, time.Now().Unix())
-		}
+	if event == EventSync {
+		atomic.StoreInt64(&c.lastClusterSyncTime, time.Now().Unix())
 	}
 }
 
@@ -204,7 +195,15 @@ func (c *Controller) processEvent(event ClusterEvent) {
 
 	defer c.curWorkerCluster.Store(event.WorkerID, nil)
 
+	if event.EventType == EventSync || event.EventType == EventRepair {
+		event.NewSpec = c.latestSpec(event.NewSpec)
+	}
+
 	if event.EventType == EventRepair {
+		if !clusterFound {
+			lg.Debugf("cluster is not known yet, repair is not possible")
+			return
+		}
 		runRepair, lastOperationStatus := cl.NeedsRepair()
 		if !runRepair {
 			lg.Debugf("observed cluster status %s, repair is not required", lastOperationStatus)
@@ -358,10 +357,71 @@ func (c *Controller) processClusterEventsQueue(idx int, stopCh <-chan struct{}, 
 		event, ok := obj.(ClusterEvent)
 		if !ok {
 			c.logger.Errorf("could not cast to ClusterEvent")
+			continue
 		}
+		c.detachQueuedUpdate(event)
 
 		c.processEvent(event)
 	}
+}
+
+// addToQueue adds the event to the queue of its worker. The queue keeps one event per type and cluster: an update that
+// replaces a waiting one takes over its old spec, otherwise the changes of the replaced update would be lost.
+func (c *Controller) addToQueue(event ClusterEvent) error {
+	c.clusterEventQueuesMu.Lock()
+	defer c.clusterEventQueuesMu.Unlock()
+
+	queue := c.clusterEventQueues[event.WorkerID]
+	if event.EventType == EventUpdate {
+		if queued, exists := c.queuedUpdate(event); exists {
+			event.OldSpec = queued.OldSpec
+		}
+	}
+	return queue.Add(event)
+}
+
+// detachQueuedUpdate corrects the old spec of a waiting update that was merged with the event while a worker took the
+// event out of the queue: the changes of the event are processed now and the waiting update has to start after them.
+func (c *Controller) detachQueuedUpdate(event ClusterEvent) {
+	if event.EventType != EventUpdate {
+		return
+	}
+	c.clusterEventQueuesMu.Lock()
+	defer c.clusterEventQueuesMu.Unlock()
+
+	if queued, exists := c.queuedUpdate(event); exists && queued.OldSpec == event.OldSpec {
+		queued.OldSpec = event.NewSpec.Clone()
+		if err := c.clusterEventQueues[event.WorkerID].Update(queued); err != nil {
+			c.logger.Errorf("could not correct the queued update: %v", err)
+		}
+	}
+}
+
+// queuedUpdate returns the waiting update of the same cluster
+func (c *Controller) queuedUpdate(event ClusterEvent) (ClusterEvent, bool) {
+	obj, exists, err := c.clusterEventQueues[event.WorkerID].GetByKey(queueClusterKey(EventUpdate, event.UID))
+	if err != nil || !exists {
+		return ClusterEvent{}, false
+	}
+	queued, ok := obj.(ClusterEvent)
+	return queued, ok
+}
+
+// latestSpec returns the resource as the informer knows it, unless the given one is newer. A sync or repair may wait in
+// the queue behind an update that is newer than the resource of the sync, or start with an outdated list.
+func (c *Controller) latestSpec(pg *cpov1.Postgresql) *cpov1.Postgresql {
+	if c.postgresqlInformer == nil {
+		return pg
+	}
+	obj, exists, err := c.postgresqlInformer.GetStore().GetByKey(util.NameFromMeta(pg.ObjectMeta).String())
+	if err != nil || !exists {
+		return pg
+	}
+	current, ok := obj.(*cpov1.Postgresql)
+	if !ok || current.UID != pg.UID || current.Generation < pg.Generation || current.Error != "" || !c.hasOwnership(current) {
+		return pg
+	}
+	return current.Clone()
 }
 
 func (c *Controller) warnOnDeprecatedPostgreSQLSpecParameters(spec *cpov1.PostgresSpec) {
@@ -489,7 +549,7 @@ func (c *Controller) queueClusterEvent(informerOldSpec, informerNewSpec *cpov1.P
 	}
 
 	lg := c.logger.WithField("worker", workerID).WithField(cluster.LogFieldName, clusterName)
-	if err := c.clusterEventQueues[workerID].Add(clusterEvent); err != nil {
+	if err := c.addToQueue(clusterEvent); err != nil {
 		lg.Errorf("error while queueing cluster event: %v", clusterEvent)
 	}
 	lg.Infof("%s event has been queued", eventType)
@@ -541,6 +601,10 @@ func (c *Controller) postgresqlUpdate(prev, cur interface{}) {
 }
 
 func (c *Controller) postgresqlDelete(obj interface{}) {
+	// the informer missed the deletion and passes the last known state
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
 	pg := c.postgresqlCheck(obj)
 	if pg != nil {
 		c.queueClusterEvent(pg, nil, EventDelete)

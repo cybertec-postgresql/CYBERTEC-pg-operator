@@ -144,7 +144,11 @@ func (s *Server) respond(obj interface{}, err error, w http.ResponseWriter) {
 		return
 	}
 
-	err = json.NewEncoder(w).Encode(obj)
+	// the API has no authentication: it must not return passwords and keys
+	redacted, err := util.RedactSecrets(obj)
+	if err == nil {
+		err = json.NewEncoder(w).Encode(redacted)
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		s.logger.Errorf("Could not encode: %v", err)

@@ -63,6 +63,8 @@ Flatten nested config options when ConfigMap is used as ConfigTarget
         {{- $list := list }}
         {{- range $subKey, $subValue := $value }}
             {{- $list = append $list (printf "%s:%s" $subKey $subValue) }}
+        {{- end }}
+        {{- if $list }}
 {{ $key }}: {{ join "," $list | quote }}
         {{- end }}
     {{- else }}

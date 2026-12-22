@@ -21,6 +21,9 @@ import (
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/volumes"
 )
 
+// ebsCSIDriver is the driver name of EBS volumes that are not provisioned by the in-tree plugin.
+const ebsCSIDriver = "ebs.csi.aws.com"
+
 func (c *Cluster) syncVolumes() error {
 	c.logger.Debugf("syncing volumes using %q storage resize mode", c.OpConfig.StorageResizeMode)
 	var err error
@@ -167,12 +170,28 @@ func (c *Cluster) populateVolumeMetaData() error {
 	volumeIds := []string{}
 	var volumeID string
 	for _, pv := range pvs {
-		volumeID, err = c.VolumeResizer.ExtractVolumeID(pv.Spec.AWSElasticBlockStore.VolumeID)
+		var handle string
+		switch {
+		case pv.Spec.AWSElasticBlockStore != nil:
+			handle = pv.Spec.AWSElasticBlockStore.VolumeID
+		case pv.Spec.CSI != nil && pv.Spec.CSI.Driver == ebsCSIDriver:
+			handle = pv.Spec.CSI.VolumeHandle
+		default:
+			c.logger.Debugf("volume %q is not an EBS volume", pv.Name)
+			continue
+		}
+		volumeID, err = c.VolumeResizer.ExtractVolumeID(handle)
 		if err != nil {
 			continue
 		}
 
 		volumeIds = append(volumeIds, volumeID)
+	}
+
+	// without ids the request would describe every volume of the account
+	if len(volumeIds) == 0 {
+		c.EBSVolumes = make(map[string]volumes.VolumeProperties)
+		return fmt.Errorf("no EBS volumes found")
 	}
 
 	currentVolumes, err := c.VolumeResizer.DescribeVolumes(volumeIds)
@@ -257,6 +276,11 @@ func (c *Cluster) listPersistentVolumeClaims() ([]v1.PersistentVolumeClaim, erro
 		}
 	}
 	return claims, nil
+}
+
+// keepVolumesOnDelete reports whether the volumes, and the secrets that are needed to use them, outlive the cluster.
+func (c *Cluster) keepVolumesOnDelete() bool {
+	return c.OpConfig.EnablePersistentVolumeClaimDeletion != nil && !*c.OpConfig.EnablePersistentVolumeClaimDeletion
 }
 
 func (c *Cluster) deletePersistentVolumeClaims() error {

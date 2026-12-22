@@ -65,9 +65,9 @@ type Controller struct {
 	nodesInformer        cache.SharedIndexInformer
 	podCh                chan cluster.PodEvent
 
-	clusterEventQueues    []*cache.FIFO // [workerID]Queue
-	lastClusterSyncTime   int64
-	lastClusterRepairTime int64
+	clusterEventQueues   []*cache.FIFO // [workerID]Queue
+	clusterEventQueuesMu sync.Mutex    // protects the merge of updates in clusterEventQueues
+	lastClusterSyncTime  int64
 
 	workerLogs map[uint32]ringlog.RingLogger
 
@@ -357,14 +357,7 @@ func (c *Controller) initController() {
 	c.clusterEventQueues = make([]*cache.FIFO, c.opConfig.Workers)
 	c.workerLogs = make(map[uint32]ringlog.RingLogger, c.opConfig.Workers)
 	for i := range c.clusterEventQueues {
-		c.clusterEventQueues[i] = cache.NewFIFO(func(obj interface{}) (string, error) {
-			e, ok := obj.(ClusterEvent)
-			if !ok {
-				return "", fmt.Errorf("could not cast to ClusterEvent")
-			}
-
-			return queueClusterKey(e.EventType, e.UID), nil
-		})
+		c.clusterEventQueues[i] = newClusterEventQueue()
 	}
 
 	c.apiserver = apiserver.New(c, c.opConfig.APIPort, c.logger.Logger)
@@ -482,6 +475,17 @@ func (c *Controller) runPostgresTeamInformer(stopCh <-chan struct{}, wg *sync.Wa
 	defer wg.Done()
 
 	c.postgresTeamInformer.Run(stopCh)
+}
+
+func newClusterEventQueue() *cache.FIFO {
+	return cache.NewFIFO(func(obj interface{}) (string, error) {
+		e, ok := obj.(ClusterEvent)
+		if !ok {
+			return "", fmt.Errorf("could not cast to ClusterEvent")
+		}
+
+		return queueClusterKey(e.EventType, e.UID), nil
+	})
 }
 
 func queueClusterKey(eventType EventType, uid types.UID) string {

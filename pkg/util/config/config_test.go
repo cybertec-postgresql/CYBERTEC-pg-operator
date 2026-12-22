@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -27,5 +28,23 @@ func TestGetMapPairsFromString(t *testing.T) {
 		if !reflect.DeepEqual(got, tt.expected) {
 			t.Errorf("TestGetMapPairsFromString with %s: expected %#v, got %#v", tt.in, tt.expected, got)
 		}
+	}
+}
+
+func TestMustMarshalHidesSecrets(t *testing.T) {
+	t.Setenv("OPERATOR_NAMESPACE", "default")
+	cfg := NewFromMap(map[string]string{
+		"scalyr_api_key":                           "hidden",
+		"logical_backup_s3_secret_access_key":      "hidden",
+		"logical_backup_azure_storage_account_key": "hidden",
+		"multisite_etcd_password":                  "hidden",
+		"scalyr_image":                             "visible",
+	})
+	marshalled := cfg.MustMarshal()
+	if strings.Contains(marshalled, "hidden") {
+		t.Errorf("secret in the log: %s", marshalled)
+	}
+	if !strings.Contains(marshalled, `"visible"`) {
+		t.Errorf("value is missing: %s", marshalled)
 	}
 }

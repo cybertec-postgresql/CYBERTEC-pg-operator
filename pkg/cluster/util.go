@@ -602,7 +602,7 @@ func (c *Cluster) roleLabelsSelector(role PostgresRole) *metav1.LabelSelector {
 	lbls := c.labelsSetWithType(false, TYPE_POSTGRESQL, false)
 	lbls[c.OpConfig.PodRoleLabel] = string(role)
 	return &metav1.LabelSelector{
-		MatchLabels:      c.labelsSetWithType(false, TYPE_POSTGRESQL, false),
+		MatchLabels:      lbls,
 		MatchExpressions: nil,
 	}
 }
@@ -772,9 +772,13 @@ func parseResourceRequirements(resourcesRequirement v1.ResourceRequirements) (cp
 }
 
 func (c *Cluster) multisiteEnabled() bool {
+	return c.multisiteEnabledFor(&c.Spec)
+}
+
+func (c *Cluster) multisiteEnabledFor(spec *cpov1.PostgresSpec) bool {
 	var enable *bool
-	if c.Spec.Multisite != nil {
-		enable = util.CoalesceBool(c.Spec.Multisite.Enable, c.OpConfig.Multisite.Enable)
+	if spec.Multisite != nil {
+		enable = util.CoalesceBool(spec.Multisite.Enable, c.OpConfig.Multisite.Enable)
 	} else {
 		enable = c.OpConfig.Multisite.Enable
 	}

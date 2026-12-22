@@ -24,7 +24,6 @@ package cmd
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -48,21 +47,13 @@ const (
 )
 
 func getConfig() *restclient.Config {
-	var kubeconfig *string
-	var config *restclient.Config
-	envKube := os.Getenv("KUBECONFIG")
-	if envKube != "" {
-		kubeconfig = &envKube
-	} else {
+	kubeconfig := os.Getenv("KUBECONFIG")
+	if kubeconfig == "" {
 		if home := homedir.HomeDir(); home != "" {
-			kubeconfig = flag.String("kubeconfig", filepath.Join(home, ".kube", "config"), "(optional) absolute path to the kubeconfig file")
-		} else {
-			kubeconfig = flag.String("kubeconfig", "", "absolute path to the kubeconfig file")
+			kubeconfig = filepath.Join(home, ".kube", "config")
 		}
 	}
-	flag.Parse()
-	var err error
-	config, err = clientcmd.BuildConfigFromFlags("", *kubeconfig)
+	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
 	if err != nil {
 		log.Fatal(err)
 	}

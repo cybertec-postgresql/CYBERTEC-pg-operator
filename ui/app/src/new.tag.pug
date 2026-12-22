@@ -670,8 +670,9 @@ new
       }
     }
 
+    // noEscape: the result is YAML and never inserted as HTML
     this.getYAML = () => {
-      yaml = Handlebars.compile(this.yamlTemplate)
+      yaml = Handlebars.compile(this.yamlTemplate, { noEscape: true })
       yaml = yaml(this.getContext())
       return yaml
     }
@@ -680,10 +681,10 @@ new
       this.teams = this.opts.teams
       this.config = this.opts.config
 
-      yaml = Handlebars.compile(this.yamlTemplate)
+      yaml = Handlebars.compile(this.yamlTemplate, { noEscape: true })
       yaml = yaml(this.getContext())
 
-      this.refs.yamlNice.innerHTML = yaml
+      this.refs.yamlNice.textContent = yaml
 
       Prism.highlightAll()
     })

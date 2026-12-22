@@ -34,6 +34,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -112,7 +113,11 @@ type Cluster struct {
 	VolumeResizer       volumes.VolumeResizer
 	currentMajorVersion int
 
-	multisiteClient *clientv3.Client // etcd client for multisite quorum site
+	multisiteClient         *clientv3.Client // etcd client for multisite quorum site
+	multisiteClientSettings string           // connection settings the client was created with
+
+	// annotations the operator last requested, by service name, to find the ones that were removed from the manifest
+	serviceAnnotations map[string]map[string]string
 }
 
 type compareStatefulsetResult struct {
@@ -587,13 +592,13 @@ func (c *Cluster) compareStatefulSetWith(oldSts, newSts *appsv1.StatefulSet) *co
 		needsRollUpdate = true
 		reasons = append(reasons, "new statefulset's pod affinity does not match the current one")
 	}
-	if len(oldSts.Spec.Template.Spec.Tolerations) != len(newSts.Spec.Template.Spec.Tolerations) {
+	if !equality.Semantic.DeepEqual(oldSts.Spec.Template.Spec.Tolerations, newSts.Spec.Template.Spec.Tolerations) {
 		needsReplace = true
 		needsRollUpdate = true
 		reasons = append(reasons, "new statefulset's pod tolerations does not match the current one")
 	}
 
-	if len(oldSts.Spec.Template.Spec.TopologySpreadConstraints) != len(newSts.Spec.Template.Spec.TopologySpreadConstraints) {
+	if !equality.Semantic.DeepEqual(oldSts.Spec.Template.Spec.TopologySpreadConstraints, newSts.Spec.Template.Spec.TopologySpreadConstraints) {
 		needsReplace = true
 		needsRollUpdate = true
 		reasons = append(reasons, "new statefulset's pod topologySpreadConstraints does not match the current one")
@@ -655,7 +660,7 @@ func (c *Cluster) compareStatefulSetWith(oldSts, newSts *appsv1.StatefulSet) *co
 	if len(oldSts.Spec.Template.Spec.Volumes) != len(newSts.Spec.Template.Spec.Volumes) {
 		needsReplace = true
 		reasons = append(reasons, "new statefulset's volumes contains different number of volumes to the old one")
-	} else if !reflect.DeepEqual(oldSts.Spec.Template.Spec.Volumes, newSts.Spec.Template.Spec.Volumes) {
+	} else if !equality.Semantic.DeepEqual(volumesWithDefaults(oldSts.Spec.Template.Spec.Volumes), volumesWithDefaults(newSts.Spec.Template.Spec.Volumes)) {
 		needsReplace = true
 		reasons = append(reasons, "new statefulset's volumes do not match old one")
 	}
@@ -867,6 +872,62 @@ func envSourceWithDefaults(source *v1.EnvVarSource) *v1.EnvVarSource {
 	return s
 }
 
+// volumesWithDefaults returns a copy of the volumes with the defaults of the Kubernetes API applied.
+func volumesWithDefaults(list []v1.Volume) []v1.Volume {
+	setMode := func(mode **int32) {
+		if *mode == nil {
+			value := int32(0644)
+			*mode = &value
+		}
+	}
+	setFieldVersions := func(items []v1.DownwardAPIVolumeFile) {
+		for i := range items {
+			if ref := items[i].FieldRef; ref != nil && ref.APIVersion == "" {
+				ref.APIVersion = "v1"
+			}
+		}
+	}
+
+	result := make([]v1.Volume, 0, len(list))
+	for i := range list {
+		volume := list[i].DeepCopy()
+		if volume.Secret != nil {
+			setMode(&volume.Secret.DefaultMode)
+		}
+		if volume.ConfigMap != nil {
+			setMode(&volume.ConfigMap.DefaultMode)
+		}
+		if volume.DownwardAPI != nil {
+			setMode(&volume.DownwardAPI.DefaultMode)
+			setFieldVersions(volume.DownwardAPI.Items)
+		}
+		if volume.HostPath != nil && volume.HostPath.Type == nil {
+			unset := v1.HostPathUnset
+			volume.HostPath.Type = &unset
+		}
+		if volume.Projected != nil {
+			setMode(&volume.Projected.DefaultMode)
+			for j := range volume.Projected.Sources {
+				source := &volume.Projected.Sources[j]
+				if source.DownwardAPI != nil {
+					setFieldVersions(source.DownwardAPI.Items)
+				}
+				if token := source.ServiceAccountToken; token != nil && token.ExpirationSeconds == nil {
+					hour := int64(3600)
+					token.ExpirationSeconds = &hour
+				}
+			}
+		}
+		if volume.Ephemeral != nil && volume.Ephemeral.VolumeClaimTemplate != nil &&
+			volume.Ephemeral.VolumeClaimTemplate.Spec.VolumeMode == nil {
+			mode := v1.PersistentVolumeFilesystem
+			volume.Ephemeral.VolumeClaimTemplate.Spec.VolumeMode = &mode
+		}
+		result = append(result, *volume)
+	}
+	return result
+}
+
 func compareSpiloConfiguration(configa, configb string) bool {
 	var (
 		oa, ob spiloConfiguration
@@ -1061,7 +1122,8 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 			c.logger.Debugf("syncing secrets")
 			//TODO: mind the secrets of the deleted/new users
 			if err := c.syncSecrets(); err != nil {
-				c.logger.Errorf("could not sync secrets: %v", err)
+				c.logger.Errorf("could not sync secrets - skipping sync of roles and databases: %v", err)
+				userInitFailed = true
 				updateFailed = true
 			}
 		}
@@ -1333,8 +1395,7 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 
 	// If we are requested to replace database contents with a restore only do so after we have everything
 	// properly set up, but before we try to run the upgrade.
-	restoreId := newSpec.Spec.GetBackup().GetRestoreID()
-	if restoreId != "" && newSpec.Status.RestoreID != restoreId || c.RestoreCM != nil {
+	if c.restoreNeeded(newSpec) {
 		if err := c.processRestore(newSpec); err != nil {
 			c.logger.Errorf("restoring backup failed: %v", err)
 			updateFailed = true
@@ -1455,7 +1516,7 @@ func (c *Cluster) Delete() {
 		c.logger.Warningf("could not delete statefulset: %v", err)
 	}
 
-	if err := c.deletePgbackrestRepoHostObjects(); err != nil {
+	if err := c.deletePgbackrestRepoHostObjects(c.keepVolumesOnDelete()); err != nil {
 		c.logger.Warningf("could not delete pgbackrest objects: %v", err)
 	}
 
@@ -1475,7 +1536,9 @@ func (c *Cluster) Delete() {
 		c.logger.Warningf("could not delete pgbackrest restore config: %v", err)
 	}
 
-	if err := c.deleteSecrets(); err != nil {
+	if c.keepVolumesOnDelete() {
+		c.logger.Infof("keeping the secrets, the kept volumes cannot be used without them")
+	} else if err := c.deleteSecrets(); err != nil {
 		c.logger.Warningf("could not delete secrets: %v", err)
 	}
 
@@ -1513,6 +1576,7 @@ func (c *Cluster) Delete() {
 		}
 	}
 
+	c.closeMultisiteClient()
 }
 
 // NeedsRepair returns true if the cluster should be included in the repair scan (based on its in-memory status).
@@ -2204,54 +2268,98 @@ func (c *Cluster) getPasswordForUser(username string) (string, error) {
 		return util.RandomPassword(constants.PasswordLength), nil
 	}
 
-	if c.multisiteClient == nil {
-		msSpec := c.Spec.Multisite
-		if msSpec == nil {
-			msSpec = &cpov1.Multisite{}
-		}
-		endpoints := generateEtcdEndpoints(
-			util.CoalesceStrPtr(msSpec.Etcd.Hosts, c.OpConfig.Multisite.Etcd.Hosts),
-			util.CoalesceStrPtr(msSpec.Etcd.Protocol, c.OpConfig.Multisite.Etcd.Protocol),
-		)
-		certSecretName := util.CoalesceStrPtr(msSpec.Etcd.CertSecretName, c.OpConfig.Multisite.Etcd.CertSecretName)
-		var tlsConfig *tls.Config
-		if certSecretName != "" {
-			var err error
-			tlsConfig, err = c.getTlsConfigFromCertSecret(certSecretName)
-			if err != nil {
-				return "", err
-			}
-		}
+	password, err := c.sharedPassword(username)
+	if err != nil {
+		// the certificate or the password of the connection may have been replaced: repeat with a new client
+		c.closeMultisiteClient()
+		password, err = c.sharedPassword(username)
+	}
+	if err != nil {
+		c.closeMultisiteClient()
+	}
+	return password, err
+}
 
-		client, err := clientv3.New(clientv3.Config{
-			Endpoints:   endpoints,
-			Username:    util.CoalesceStrPtr(msSpec.Etcd.User, c.OpConfig.Multisite.Etcd.User),
-			Password:    util.CoalesceStrPtr(msSpec.Etcd.Password, c.OpConfig.Multisite.Etcd.Password),
-			DialTimeout: time.Duration(2) * time.Second,
-			TLS:         tlsConfig,
-		})
-		if err != nil {
-			return "", fmt.Errorf("unable to access multisite etcd: %s", err)
+func (c *Cluster) closeMultisiteClient() {
+	if c.multisiteClient != nil {
+		if err := c.multisiteClient.Close(); err != nil {
+			c.logger.Debugf("could not close the multisite etcd client: %v", err)
 		}
-		c.multisiteClient = client
+	}
+	c.multisiteClient = nil
+	c.multisiteClientSettings = ""
+}
+
+// ensureMultisiteClient connects to the multisite etcd, again if the settings of the connection have changed.
+func (c *Cluster) ensureMultisiteClient() error {
+	msSpec := c.Spec.Multisite
+	if msSpec == nil {
+		msSpec = &cpov1.Multisite{}
+	}
+	endpoints := generateEtcdEndpoints(
+		util.CoalesceStrPtr(msSpec.Etcd.Hosts, c.OpConfig.Multisite.Etcd.Hosts),
+		util.CoalesceStrPtr(msSpec.Etcd.Protocol, c.OpConfig.Multisite.Etcd.Protocol),
+	)
+	user := util.CoalesceStrPtr(msSpec.Etcd.User, c.OpConfig.Multisite.Etcd.User)
+	password := util.CoalesceStrPtr(msSpec.Etcd.Password, c.OpConfig.Multisite.Etcd.Password)
+	certSecretName := util.CoalesceStrPtr(msSpec.Etcd.CertSecretName, c.OpConfig.Multisite.Etcd.CertSecretName)
+
+	settings := fmt.Sprintf("%q", append([]string{user, password, certSecretName}, endpoints...))
+	if c.multisiteClient != nil && c.multisiteClientSettings == settings {
+		return nil
+	}
+	c.closeMultisiteClient()
+
+	var tlsConfig *tls.Config
+	if certSecretName != "" {
+		var err error
+		tlsConfig, err = c.getTlsConfigFromCertSecret(certSecretName)
+		if err != nil {
+			return err
+		}
+	}
+
+	client, err := clientv3.New(clientv3.Config{
+		Endpoints:   endpoints,
+		Username:    user,
+		Password:    password,
+		DialTimeout: time.Duration(2) * time.Second,
+		TLS:         tlsConfig,
+	})
+	if err != nil {
+		return fmt.Errorf("unable to access multisite etcd: %s", err)
+	}
+	c.multisiteClient = client
+	c.multisiteClientSettings = settings
+	return nil
+}
+
+// sharedPassword returns the password of the user that all sites use. The first site that asks for it creates it.
+func (c *Cluster) sharedPassword(username string) (string, error) {
+	if err := c.ensureMultisiteClient(); err != nil {
+		return "", err
 	}
 	reqTimeoutCtx, cancel := context.WithTimeout(context.TODO(), time.Duration(2)*time.Second)
 	defer cancel()
 
 	credentialsKey := fmt.Sprintf("/multisite/%s/%s/credentials/%s", c.Namespace, c.Name, username)
-	response, err := c.multisiteClient.Get(reqTimeoutCtx, credentialsKey)
+	newPassword := util.RandomPassword(constants.PasswordLength)
+	// one transaction: another site may create the same key at this moment
+	response, err := c.multisiteClient.Txn(reqTimeoutCtx).
+		If(clientv3.Compare(clientv3.CreateRevision(credentialsKey), "=", 0)).
+		Then(clientv3.OpPut(credentialsKey, c.encryptMultisitePassword(newPassword))).
+		Else(clientv3.OpGet(credentialsKey)).
+		Commit()
 	if err != nil {
-		return "", fmt.Errorf("unable to fetch credentials for %s from multisite etcd: %s", username, err)
+		return "", fmt.Errorf("unable to get or store credentials for %s in multisite etcd: %s", username, err)
 	}
-	if len(response.Kvs) == 0 {
-		password := util.RandomPassword(constants.PasswordLength)
-		_, err := c.multisiteClient.Put(reqTimeoutCtx, credentialsKey, c.encryptMultisitePassword(password))
-		if err != nil {
-			return "", fmt.Errorf("unable to store credentials for %s from multisite etcd: %s", username, err)
-		}
-		return password, nil
+	if response.Succeeded {
+		return newPassword, nil
 	}
-	password, err := c.decryptMultisitePassword(response.Kvs[0].Value)
+	if len(response.Responses) == 0 || len(response.Responses[0].GetResponseRange().GetKvs()) == 0 {
+		return "", fmt.Errorf("unexpected answer of multisite etcd for the credentials of %s", username)
+	}
+	password, err := c.decryptMultisitePassword(response.Responses[0].GetResponseRange().Kvs[0].Value)
 	if err != nil {
 		return "", fmt.Errorf("error decoding credentials for %s: %s", username, err)
 	}

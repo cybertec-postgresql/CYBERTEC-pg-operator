@@ -125,6 +125,8 @@ configKubernetes:
   enable_cross_namespace_secret: false
   # enables initContainers to run actions before Spilo is started
   enable_init_containers: true
+  # deletes the data volumes and secrets together with the cluster, set it to false to keep both
+  enable_persistent_volume_claim_deletion: true
   # toggles pod anti affinity on the Postgres pods
   enable_pod_antiaffinity: false
   # toggles PDB to set to MinAvailabe 0 or 1
@@ -301,7 +303,7 @@ configDebug:
 
 # parameters affecting logging and REST API listener
 configLoggingRestApi:
-  # REST API listener listens to this port
+  # REST API listener and the service listen to this port
   api_port: 8080
   # number of entries in the cluster history ring buffer
   cluster_history_entries: 1000

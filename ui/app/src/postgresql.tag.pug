@@ -234,7 +234,7 @@ postgresql
         delete manifest.status
 
         if (this.refs.yamlNice) {
-          this.refs.yamlNice.innerHTML = yamlParser.dump(
+          this.refs.yamlNice.textContent = yamlParser.dump(
             this.progress.postgresqlManifest,
             {
               sortKeys: true,
@@ -244,7 +244,7 @@ postgresql
 
       } else {
         if(this.refs.yamlNice) {
-          this.refs.yamlNice.innerHTML = '# Loading postgresql cluster manifest'
+          this.refs.yamlNice.textContent = '# Loading postgresql cluster manifest'
         }
       }
 

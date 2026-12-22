@@ -304,7 +304,10 @@ func (c *Cluster) majorVersionUpgrade() error {
 			}
 
 			c.annotatePostgresResource(isUpgradeSuccess)
-			c.logger.Infof("upgrade action triggered and command completed: %s", result[:100])
+			if len(result) > 100 {
+				result = result[:100]
+			}
+			c.logger.Infof("upgrade action triggered and command completed: %s", result)
 			c.eventRecorder.Eventf(c.GetReference(), v1.EventTypeNormal, "Major Version Upgrade", "major version upgrade from version %d to version %d was successfully completed.", c.currentMajorVersion, desiredVersion)
 		}
 	}

@@ -319,6 +319,10 @@ func revokeRole(groupRole, role string, db *sql.DB) error {
 
 // quoteVal quotes values to be used at ALTER ROLE SET param = value if necessary
 func quoteParameterValue(name, val string) string {
+	if len(val) < 2 {
+		// too short to be quoted already
+		return fmt.Sprintf(`'%s'`, strings.Trim(val, " "))
+	}
 	start := val[0]
 	end := val[len(val)-1]
 	if name == "search_path" {

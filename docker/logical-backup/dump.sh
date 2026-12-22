@@ -107,7 +107,7 @@ function aws_upload {
     # mimic bucket setup from Spilo
     # to keep logical backups at the same path as WAL
     # NB: $LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX already contains the leading "/" when set by the Postgres Operator
-    PATH_TO_BACKUP=s3://$LOGICAL_BACKUP_S3_BUCKET"/spilo/"$SCOPE$LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX"/logical_backups/"$(date +%s).sql.gz
+    PATH_TO_BACKUP=s3://$LOGICAL_BACKUP_S3_BUCKET"/spilo/"$SCOPE$LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX"/logical_backups/"$BACKUP_NAME
 
     args=()
 
@@ -120,9 +120,13 @@ function aws_upload {
 }
 
 function gcs_upload {
-    PATH_TO_BACKUP=gs://$LOGICAL_BACKUP_S3_BUCKET"/spilo/"$SCOPE$LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX"/logical_backups/"$(date +%s).sql.gz
+    PATH_TO_BACKUP=gs://$LOGICAL_BACKUP_S3_BUCKET"/spilo/"$SCOPE$LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX"/logical_backups/"$BACKUP_NAME
 
     gsutil -o Credentials:gs_service_key_file=$LOGICAL_BACKUP_GOOGLE_APPLICATION_CREDENTIALS cp - "$PATH_TO_BACKUP"
+}
+
+function gcs_delete {
+    gsutil -o Credentials:gs_service_key_file=$LOGICAL_BACKUP_GOOGLE_APPLICATION_CREDENTIALS rm "gs://$LOGICAL_BACKUP_S3_BUCKET/spilo/$SCOPE$LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX/logical_backups/$BACKUP_NAME"
 }
 
 function upload {
@@ -132,7 +136,18 @@ function upload {
             ;;
         "s3")
             aws_upload $(($(estimate_size) / DUMP_SIZE_COEFF))
-            aws_delete_outdated
+            ;;
+    esac
+}
+
+# a truncated dump must not look like a good backup
+function delete_failed_upload {
+    case $LOGICAL_BACKUP_PROVIDER in
+        "gcs")
+            gcs_delete
+            ;;
+        "s3")
+            aws_delete_objects "spilo/$SCOPE$LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX/logical_backups/$BACKUP_NAME"
             ;;
     esac
 }
@@ -188,8 +203,17 @@ if [ "$LOGICAL_BACKUP_PROVIDER" == "az" ]; then
     dump | compress > /tmp/azure-backup.sql.gz
     az_upload /tmp/azure-backup.sql.gz
 else
-    dump | compress | upload
-    [[ ${PIPESTATUS[0]} != 0 || ${PIPESTATUS[1]} != 0 || ${PIPESTATUS[2]} != 0 ]] && (( ERRORCOUNT += 1 ))
+    BACKUP_NAME=$(date +%s).sql.gz
+    # pipefail: the upload succeeds with a truncated dump as well
+    if dump | compress | upload; then
+        # older backups are removed after a complete new one only
+        if [ "$LOGICAL_BACKUP_PROVIDER" == "s3" ]; then
+            aws_delete_outdated
+        fi
+    else
+        (( ERRORCOUNT += 1 ))
+        delete_failed_upload || echo "could not remove the failed backup $BACKUP_NAME"
+    fi
     set +x
 
     exit $ERRORCOUNT

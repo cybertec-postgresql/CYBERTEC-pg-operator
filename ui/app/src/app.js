@@ -220,7 +220,11 @@ const delete_cluster = (namespace, clustername) => {
                         ),
                         dataType: 'text',
                         success: () => location.assign('./#/list'),
-                        error: (r, status, error) => location.assign('./#/list'), // TODO: show error
+                        error: () => jQuery.alert({
+                            title: 'The cluster was not deleted',
+                            content: 'The request was refused. See the log of the UI for the reason.',
+                            type: 'red',
+                        }),
                     })
                 },
             },

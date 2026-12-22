@@ -331,6 +331,15 @@ configuration they are grouped under the `kubernetes` key.
   [admin docs](../administrator.md#pod-disruption-budget) for more information.
   Default is true.
 
+* **enable_persistent_volume_claim_deletion**
+  By default the operator deletes the persistent volume claims of the database
+  and of the pgBackRest repository host when a Postgres cluster is deleted, no
+  matter what `persistent_volume_claim_retention_policy` says: that policy only
+  configures the statefulset. Set this option to `false` to keep the claims. The
+  secrets of the cluster (passwords, TDE key) are then kept as well, because the
+  data cannot be used without them. Kubernetes still deletes the claims if
+  `when_deleted` of the retention policy is `delete`. Default is true.
+
 * **enable_cross_namespace_secret**
   To allow secrets in a different namespace other than the Postgres cluster
   namespace. Once enabled, specify the namespace in the user name under the

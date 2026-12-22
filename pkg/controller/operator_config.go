@@ -83,6 +83,7 @@ func (c *Controller) importConfigurationFromCRD(fromCRD *cpov1.OperatorConfigura
 	result.ClusterDomain = util.Coalesce(fromCRD.Kubernetes.ClusterDomain, "cluster.local")
 	result.WatchedNamespace = fromCRD.Kubernetes.WatchedNamespace
 	result.PDBNameFormat = fromCRD.Kubernetes.PDBNameFormat
+	result.EnablePersistentVolumeClaimDeletion = util.CoalesceBool(fromCRD.Kubernetes.EnablePersistentVolumeClaimDeletion, util.True())
 	result.EnablePodDisruptionBudget = util.CoalesceBool(fromCRD.Kubernetes.EnablePodDisruptionBudget, util.True())
 	result.StorageResizeMode = util.Coalesce(fromCRD.Kubernetes.StorageResizeMode, "pvc")
 	result.EnableInitContainers = util.CoalesceBool(fromCRD.Kubernetes.EnableInitContainers, util.True())
@@ -96,14 +97,8 @@ func (c *Controller) importConfigurationFromCRD(fromCRD *cpov1.OperatorConfigura
 	if fromCRD.Kubernetes.InfrastructureRolesDefs != nil {
 		result.InfrastructureRoles = []*config.InfrastructureRole{}
 		for _, secret := range fromCRD.Kubernetes.InfrastructureRolesDefs {
-			result.InfrastructureRoles = append(
-				result.InfrastructureRoles,
-				&config.InfrastructureRole{
-					SecretName:  secret.SecretName,
-					UserKey:     secret.UserKey,
-					RoleKey:     secret.RoleKey,
-					PasswordKey: secret.PasswordKey,
-				})
+			role := *secret
+			result.InfrastructureRoles = append(result.InfrastructureRoles, &role)
 		}
 	}
 

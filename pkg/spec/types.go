@@ -52,7 +52,7 @@ type PgUser struct {
 	Origin     RoleOrigin        `yaml:"-"`
 	Name       string            `yaml:"-"`
 	Namespace  string            `yaml:"-"`
-	Password   string            `yaml:"-"`
+	Password   string            `yaml:"-" json:"-"`
 	Flags      []string          `yaml:"user_flags"`
 	MemberOf   []string          `yaml:"inrole"`
 	Parameters map[string]string `yaml:"db_parameters"`

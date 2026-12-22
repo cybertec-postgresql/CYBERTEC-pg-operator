@@ -256,9 +256,9 @@ func (p *Patroni) GetConfig(server *v1.Pod) (cpov1.Patroni, map[string]string, e
 		return patroniConfig, nil, err
 	}
 	pgParameters := make(map[string]string)
-	if _, exists := pgConfig["postgresql"]; exists {
-		effectivePostgresql := pgConfig["postgresql"].(map[string]interface{})
-		effectivePgParameters := effectivePostgresql[constants.PatroniPGParametersParameterName].(map[string]interface{})
+	if effectivePostgresql, ok := pgConfig["postgresql"].(map[string]interface{}); ok {
+		// a missing section leaves the map empty
+		effectivePgParameters, _ := effectivePostgresql[constants.PatroniPGParametersParameterName].(map[string]interface{})
 		for parameter, value := range effectivePgParameters {
 			strValue := fmt.Sprintf("%v", value)
 			pgParameters[parameter] = strValue

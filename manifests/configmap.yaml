@@ -49,6 +49,7 @@ data:
   enable_password_rotation: "false"
   enable_patroni_failsafe_mode: "false"
   enable_pgversion_env_var: "true"
+  # enable_persistent_volume_claim_deletion: "true"
   # enable_pod_antiaffinity: "false"
   # enable_pod_disruption_budget: "true"
   # enable_postgres_team_crd: "false"

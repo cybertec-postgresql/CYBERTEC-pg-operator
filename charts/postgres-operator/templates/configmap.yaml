@@ -18,6 +18,7 @@ data:
 {{- include "flattenValuesForConfigMap" .Values.configUsers | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configMajorVersionUpgrade | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configKubernetes | indent 2 }}
+{{- include "flattenValuesForConfigMap" .Values.configPostgresPodResources | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configTimeouts | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configLoadBalancer | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configAwsOrGcp | indent 2 }}
@@ -27,4 +28,24 @@ data:
 {{- include "flattenValuesForConfigMap" .Values.configTeamsApi | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configConnectionPooler | indent 2 }}
 {{- include "flattenValuesForConfigMap" .Values.configPatroni | indent 2 }}
+{{- with .Values.configMultisite }}
+{{- if .site }}
+{{- $etcd := .etcd | default dict }}
+{{- $options := dict
+      "multisite_enable" .enable
+      "multisite_site" .site
+      "multisite_ttl" .ttl
+      "multisite_retry_timeout" .retry_timeout
+      "multisite_etcd_hosts" $etcd.hosts
+      "multisite_etcd_user" $etcd.user
+      "multisite_etcd_password" $etcd.password
+      "multisite_etcd_protocol" $etcd.protocol
+      "multisite_etcd_cert_secret_name" $etcd.certSecretName }}
+{{- range $key, $value := $options }}
+{{- if not (or (kindIs "invalid" $value) (eq (toString $value) "")) }}
+  {{ $key }}: {{ $value | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

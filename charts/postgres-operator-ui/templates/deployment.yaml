@@ -27,7 +27,7 @@ spec:
       serviceAccountName: {{ include "postgres-operator-ui.serviceAccountName" . }}
       {{- if .Values.imagePullSecrets }}
       imagePullSecrets:
-      {{ toYaml .Values.imagePullSecrets | indent 8 }}
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
       {{- end }}
       containers:
         - name: "service"
@@ -92,6 +92,13 @@ spec:
                     "13"
                   ]
                 }
+            {{- if eq (include "postgres-operator-ui.createSessionKey" .) "true" }}
+            - name: "SECRET_KEY"
+              valueFrom:
+                secretKeyRef:
+                  name: {{ template "postgres-operator-ui.fullname" . }}-session
+                  key: "secret-key"
+            {{- end }}
             {{- if .Values.extraEnvs }}
             {{- .Values.extraEnvs | toYaml | nindent 12 }}
             {{- end }}

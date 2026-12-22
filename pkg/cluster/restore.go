@@ -60,6 +60,22 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 		return fmt.Errorf("BUG: restore id should not be empty")
 	}
 
+	if c.RestoreCM == nil || c.RestoreCM.Data["restore_id"] != currentRestoreId {
+		// Starting a restore replaces the database, and the event this spec comes from may have been queued before
+		// the restore finished or the spec changed.
+		requested, err := c.restoreStillRequested(currentRestoreId)
+		if err != nil {
+			return err
+		}
+		if !requested {
+			if c.RestoreCM == nil {
+				c.logger.Infof("Restore %s is already completed or no longer requested, nothing to do", currentRestoreId)
+				return nil
+			}
+			currentRestoreId = c.RestoreCM.Data["restore_id"]
+		}
+	}
+
 	if cm := c.RestoreCM; cm != nil && cm.Data["restore_id"] == currentRestoreId && (cm.Annotations[restoreCleanupAnnotation] == currentRestoreId || c.Status.RestoreID == currentRestoreId) {
 		return c.finishRestore(currentRestoreId)
 	}
@@ -67,13 +83,18 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 
 	var restore *cpov1.Restore
 	if c.RestoreCM == nil || c.RestoreCM.Data["restore_id"] != currentRestoreId {
+		restore = &spec.Spec.GetBackup().Pgbackrest.Restore
+		// An invalid specification has to be refused while the database is still running
+		if _, err := c.generatePgbackrestRestoreConfigmap(restore); err != nil {
+			return fmt.Errorf("invalid restore specification: %w", err)
+		}
+
 		// Scale main statefulset down to 0
 		if err := c.stopCluster(); err != nil {
 			return err
 		}
 
 		// Record in progress restore
-		restore = &spec.Spec.GetBackup().Pgbackrest.Restore
 		if err := c.syncRestoreConfigMap(restore); err != nil {
 			return err
 		}
@@ -147,6 +168,28 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 	// Record a durable cleanup phase before reporting completion. The init
 	// container must never see an enabled restore after the status advances.
 	return c.finishRestore(currentRestoreId)
+}
+
+// restoreStillRequested reads the current resource and reports whether it asks for the restore with this id and does not
+// have it recorded as completed.
+func (c *Cluster) restoreStillRequested(id string) (bool, error) {
+	current, err := c.KubeClient.PostgresqlsGetter.Postgresqls(c.Namespace).Get(context.TODO(), c.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("could not check the current state before the restore: %w", err)
+	}
+	if current.Status.RestoreID != "" {
+		c.specMu.Lock()
+		c.Status.RestoreID = current.Status.RestoreID
+		c.specMu.Unlock()
+	}
+	return current.Spec.GetBackup().GetRestoreID() == id && current.Status.RestoreID != id, nil
+}
+
+// restoreNeeded reports whether a restore has to be started or continued. A started restore is continued even if its id
+// was removed from the spec: the cluster is scaled down until it completes.
+func (c *Cluster) restoreNeeded(spec *cpov1.Postgresql) bool {
+	id := spec.Spec.GetBackup().GetRestoreID()
+	return c.restoreInProgress() || (id != "" && c.Status.RestoreID != id)
 }
 
 // finishRestore resumes without scaling down or running the restore again.
@@ -234,6 +277,10 @@ func (c *Cluster) configMapLabels() map[string]string {
 }
 
 func (c *Cluster) generatePgbackrestRestoreConfigmap(restore *cpov1.Restore) (*v1.ConfigMap, error) {
+	repoNumber, err := repoNumberFromName(restore.Repo)
+	if err != nil {
+		return nil, err
+	}
 	data := make(map[string]string)
 	data["restore_enable"] = "true"
 	data["restore_id"] = restore.ID
@@ -244,7 +291,7 @@ func (c *Cluster) generatePgbackrestRestoreConfigmap(restore *cpov1.Restore) (*v
 	}
 	options := strings.Join(optionsArray, " ")
 	data["restore_command"] = fmt.Sprintf(" --repo=%v %s",
-		repoNumberFromName(restore.Repo),
+		repoNumber,
 		options)
 
 	restoreBytes, err := json.Marshal(restore)

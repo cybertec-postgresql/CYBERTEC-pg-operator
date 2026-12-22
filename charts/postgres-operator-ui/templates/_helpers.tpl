@@ -37,3 +37,14 @@ Create chart name and version as used by the chart label.
 {{- define "postgres-operator-ui.chart" -}}
 {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
+
+{{/*
+"true" if OAuth is enabled with extraEnvs and the key of the session cookies is not set there.
+*/}}
+{{- define "postgres-operator-ui.createSessionKey" -}}
+{{- $names := list -}}
+{{- range .Values.extraEnvs -}}
+{{- $names = append $names .name -}}
+{{- end -}}
+{{- and (has "AUTHORIZE_URL" $names) (not (has "SECRET_KEY" $names)) -}}
+{{- end -}}

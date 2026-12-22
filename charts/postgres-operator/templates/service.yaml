@@ -11,9 +11,9 @@ metadata:
 spec:
   type: ClusterIP
   ports:
-  - port: 8080
+  - port: {{ .Values.configLoggingRestApi.api_port }}
     protocol: TCP
-    targetPort: 8080
+    targetPort: {{ .Values.configLoggingRestApi.api_port }}
   selector:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/name: {{ template "postgres-operator.name" . }}

@@ -209,6 +209,9 @@ spec:
                   enable_pod_antiaffinity:
                     type: boolean
                     default: false
+                  enable_persistent_volume_claim_deletion:
+                    type: boolean
+                    default: true
                   enable_pod_disruption_budget:
                     type: boolean
                     default: true
@@ -334,6 +337,9 @@ spec:
                   spilo_allow_privilege_escalation:
                     type: boolean
                     default: true
+                  container_readonly_root_filesystem:
+                    type: boolean
+                    default: false
                   spilo_runasuser:
                     type: integer
                   spilo_runasgroup:

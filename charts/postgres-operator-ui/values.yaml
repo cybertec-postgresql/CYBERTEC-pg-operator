@@ -58,6 +58,9 @@ podAnnotations:
 # https://kubernetes.io/docs/tasks/inject-data-application/define-environment-variable-container/
 # https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#environment-variables
 # UI specific env variables can be found here: https://github.com/cybertec-postgresql/cybertec-pg-operator/blob/master/ui/operator_ui/main.py
+# With OAuth (AUTHORIZE_URL) the UI needs a random SECRET_KEY for the session cookies. The chart creates one in a Secret
+# if it is not set here. Set it here when the chart is rendered without access to the cluster (helm template, GitOps),
+# otherwise every rendering creates a new key and ends all sessions.
 extraEnvs:
   []
   # Exemple of settings to make snapshot view working in the ui when using AWS

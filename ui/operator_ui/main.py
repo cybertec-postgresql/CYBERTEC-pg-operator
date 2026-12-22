@@ -10,7 +10,7 @@ import tokens
 import sys
 
 from backoff import expo, on_exception
-from click import ParamType, command, echo, option
+from click import ClickException, ParamType, command, echo, option
 
 from flask import (
     Flask,
@@ -35,7 +35,7 @@ from os import getenv
 from re import X, compile
 from requests.exceptions import RequestException
 from signal import SIGTERM, signal
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 from . import __version__
 from .cluster_discovery import DEFAULT_CLUSTERS, StaticClusterDiscoverer
@@ -58,7 +58,6 @@ from .spiloutils import (
 )
 
 from .utils import (
-    const,
     identity,
     these,
 )
@@ -273,6 +272,20 @@ def no_writes_when_read_only(**kwargs):
         status=403,
         **kwargs
     )
+
+
+# names of namespaces and custom resources
+VALID_KUBERNETES_NAME = compile(r'[a-z0-9]([-a-z0-9.]*[a-z0-9])?')
+
+
+@app.before_request
+def check_names():
+    # the names become path segments of requests to the operator and to
+    # Kubernetes, where ".." or "?" would lead to another resource
+    for key in ('namespace', 'cluster'):
+        name = (request.view_args or {}).get(key)
+        if name is not None and not VALID_KUBERNETES_NAME.fullmatch(name):
+            return fail(f'invalid {key} name')
 
 
 @app.route('/health')
@@ -497,7 +510,7 @@ def get_namespaces():
             get_cluster(),
         ),
         lambda namespaces: [
-            namespace['name']
+            namespace['metadata']['name']
             for namespace in these(namespaces, 'items')
         ],
     )
@@ -678,9 +691,13 @@ def update_postgresql(namespace: str, cluster: str):
     for var in additional_specs:
         if postgresql['spec'].get(var):
             spec[var] = True
-        else:
-            if var in o['spec']:
+        elif var in o['spec']:
+            # without the key the default of the operator applies, which may be
+            # true: only remove it if the user did so
+            if postgresql['spec'].get(var) is None:
                 del o['spec'][var]
+            else:
+                spec[var] = False
 
     if 'users' in postgresql['spec']:
         spec['users'] = postgresql['spec']['users']
@@ -810,7 +827,11 @@ def update_postgresql(namespace: str, cluster: str):
 
     o['spec'].update(spec)
 
-    apply_postgresql(get_cluster(), namespace, cluster, o)
+    if not apply_postgresql(get_cluster(), namespace, cluster, o):
+        return fail(
+            'Kubernetes did not accept the changes, see the log of the UI',
+            status=500,
+        )
 
     return ok(o)
 
@@ -925,14 +946,13 @@ def delete_postgresql(namespace: str, cluster: str):
     elif not postgresql['spec']['teamId'].lower() in teams:
         return fail('Not a member of the owning team', status=401)
 
-    return respond(
-        remove_postgresql(
-            get_cluster(),
-            namespace,
-            cluster,
-        ),
-        const(None),
-    )
+    if not remove_postgresql(get_cluster(), namespace, cluster):
+        return fail(
+            'Kubernetes did not delete the cluster, see the log of the UI',
+            status=500,
+        )
+
+    return ok(None)
 
 
 def proxy_operator(url: str):
@@ -947,13 +967,13 @@ def get_operator_status():
     return proxy_operator('/status/')
 
 
-@app.route('/operator/workers/<worker>/queue')
+@app.route('/operator/workers/<int:worker>/queue')
 @authorize
 def get_operator_get_queue(worker: int):
     return proxy_operator(f'/workers/{worker}/queue')
 
 
-@app.route('/operator/workers/<worker>/logs')
+@app.route('/operator/workers/<int:worker>/logs')
 @authorize
 def get_operator_get_logs(worker: int):
     return proxy_operator(f'/workers/{worker}/logs')
@@ -962,7 +982,9 @@ def get_operator_get_logs(worker: int):
 @app.route('/operator/clusters/<namespace>/<cluster>/logs')
 @authorize
 def get_operator_get_logs_per_cluster(namespace: str, cluster: str):
-    return proxy_operator(f'/clusters/{namespace}/{cluster}/logs/')
+    return proxy_operator(
+        f'/clusters/{quote(namespace, safe="")}/{quote(cluster, safe="")}/logs/'
+    )
 
 
 @app.route('/login')
@@ -1065,6 +1087,9 @@ def init_cluster():
     set_cluster(discoverer.get_clusters()[0])
 
 
+DEFAULT_SECRET_KEY = 'development'
+
+
 @command(context_settings={'help_option_names': ['-h', '--help']})
 @option(
     '-V',
@@ -1091,9 +1116,9 @@ def init_cluster():
 )
 @option(
     '--secret-key',
-    default='development',
+    default=DEFAULT_SECRET_KEY,
     envvar='SECRET_KEY',
-    help='Secret key for session cookies',
+    help='Secret key for session cookies, required with OAuth',
 )
 @option(
     '--clusters',
@@ -1105,6 +1130,12 @@ def main(port, secret_key, debug, clusters: list):
     global TARGET_NAMESPACE
 
     basicConfig(stream=sys.stdout, level=(DEBUG if debug else INFO), format='%(asctime)s %(levelname)s: %(message)s',)
+
+    if AUTHORIZE_URL and secret_key in ('', DEFAULT_SECRET_KEY):
+        raise ClickException(
+            'SECRET_KEY must be set to a random value when OAuth is enabled '
+            '(AUTHORIZE_URL), otherwise session cookies can be forged',
+        )
 
     init_cluster()
 

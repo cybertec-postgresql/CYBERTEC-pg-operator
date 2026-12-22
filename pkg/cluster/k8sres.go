@@ -125,9 +125,9 @@ func (c *Cluster) serviceName(role PostgresRole) string {
 }
 
 func (c *Cluster) serviceAddress(role PostgresRole) string {
-	service, exist := c.Services[role]
+	service := c.Services[role]
 
-	if exist {
+	if service != nil {
 		return service.ObjectMeta.Name
 	}
 
@@ -137,9 +137,9 @@ func (c *Cluster) serviceAddress(role PostgresRole) string {
 }
 
 func (c *Cluster) servicePort(role PostgresRole) int32 {
-	service, exist := c.Services[role]
+	service := c.Services[role]
 
-	if exist {
+	if service != nil {
 		return service.Spec.Ports[0].Port
 	}
 
@@ -539,11 +539,17 @@ func (c *Cluster) nodeAffinity(nodeReadinessLabel map[string]string, nodeAffinit
 	}
 	if len(nodeReadinessLabel) > 0 {
 		matchExpressions := make([]v1.NodeSelectorRequirement, 0)
-		for k, v := range nodeReadinessLabel {
+		// a stable order: the affinity is compared with the one of the running statefulset
+		keys := make([]string, 0, len(nodeReadinessLabel))
+		for k := range nodeReadinessLabel {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
 			matchExpressions = append(matchExpressions, v1.NodeSelectorRequirement{
 				Key:      k,
 				Operator: v1.NodeSelectorOpIn,
-				Values:   []string{v},
+				Values:   []string{nodeReadinessLabel[k]},
 			})
 		}
 		nodeReadinessSelectorTerm := v1.NodeSelectorTerm{MatchExpressions: matchExpressions}
@@ -1570,7 +1576,7 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 		})
 	}
 
-	if c.multisiteEnabled() {
+	if c.multisiteEnabledFor(spec) {
 		// Recheck on every reconciliation, including updates after initial creation.
 		site, err := c.getPrimaryLoadBalancerIp()
 		if c.getNumberOfInstances(spec) > 0 {
@@ -1581,7 +1587,7 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 				return nil, fmt.Errorf("primary load balancer address is pending")
 			}
 		}
-		multisiteEnvVars, multisiteVolumes := c.generateMultisiteEnvVars(site)
+		multisiteEnvVars, multisiteVolumes := c.generateMultisiteEnvVars(spec, site)
 		spiloEnvVars = appendEnvVars(spiloEnvVars, multisiteEnvVars...)
 		additionalVolumes = append(additionalVolumes, multisiteVolumes...)
 	}
@@ -1686,8 +1692,8 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 		additionalVolumes = append(additionalVolumes, c.generatePgbackrestCloneConfigVolumes(spec.Clone)...)
 	}
 
-	if c.Spec.Monitoring != nil && c.Spec.Monitoring.CustomQueries != "" {
-		if queryVol := c.generateCustomQueriesVolume(c.Spec.Monitoring.CustomQueries); queryVol != nil {
+	if spec.Monitoring != nil && spec.Monitoring.CustomQueries != "" {
+		if queryVol := c.generateCustomQueriesVolume(spec.Monitoring.CustomQueries); queryVol != nil {
 			additionalVolumes = append(additionalVolumes, *queryVol)
 		}
 	}
@@ -2656,7 +2662,7 @@ func (c *Cluster) shouldCreateLoadBalancerForService(role PostgresRole, spec *cp
 	case Master:
 		// If multisite is enabled at manifest or operator configuration we always
 		// need a load balancer
-		if c.multisiteEnabled() {
+		if c.multisiteEnabledFor(spec) {
 			return true
 		}
 
@@ -3529,7 +3535,10 @@ func (c *Cluster) generatePgbackrestJob(spec *cpov1.PostgresSpec, backup *cpov1.
 	emptyResourceRequirements := v1.ResourceRequirements{}
 	resourceRequirements = &emptyResourceRequirements
 
-	envVars := c.generatePgbackrestBackupJobEnvVars(spec, repo, backupType)
+	envVars, err := c.generatePgbackrestBackupJobEnvVars(spec, repo, backupType)
+	if err != nil {
+		return nil, err
+	}
 	pgbackrestContainer := generateContainer(
 		constants.BackupContainerName,
 		&c.Postgresql.Spec.Backup.Pgbackrest.Image,
@@ -3628,7 +3637,11 @@ func (c *Cluster) generatePgbackrestJob(spec *cpov1.PostgresSpec, backup *cpov1.
 	return cronJob, nil
 }
 
-func (c *Cluster) generatePgbackrestBackupJobEnvVars(spec *cpov1.PostgresSpec, repo *cpov1.Repo, backupType string) []v1.EnvVar {
+func (c *Cluster) generatePgbackrestBackupJobEnvVars(spec *cpov1.PostgresSpec, repo *cpov1.Repo, backupType string) ([]v1.EnvVar, error) {
+	repoNumber, err := repoNumberFromName(repo.Name)
+	if err != nil {
+		return nil, err
+	}
 	selector := c.roleLabelsSet(false, Master).String()
 	targetContainer := constants.PostgresContainerName
 	if repo.Storage == "pvc" {
@@ -3649,7 +3662,7 @@ func (c *Cluster) generatePgbackrestBackupJobEnvVars(spec *cpov1.PostgresSpec, r
 		},
 		{
 			Name:  "COMMAND_OPTS",
-			Value: fmt.Sprintf("--stanza=db --repo=%v --type=%s", repoNumberFromName(repo.Name), backupType),
+			Value: fmt.Sprintf("--stanza=db --repo=%v --type=%s", repoNumber, backupType),
 		},
 		{
 			Name:  "CONTAINER",
@@ -3670,16 +3683,16 @@ func (c *Cluster) generatePgbackrestBackupJobEnvVars(spec *cpov1.PostgresSpec, r
 		envVars = appendEnvVars(envVars, spec.Env...)
 	}
 
-	return envVars
+	return envVars, nil
 }
 
-func repoNumberFromName(repoName string) int {
-	repoNumber, err := strconv.Atoi(strings.TrimPrefix(repoName, "repo"))
-	if err != nil {
-		// CRD should be defining repo name to be ^repo[1-4]$
-		panic("unexpected repo name " + repoName)
+func repoNumberFromName(repoName string) (int, error) {
+	number, found := strings.CutPrefix(repoName, "repo")
+	repoNumber, err := strconv.Atoi(number)
+	if !found || err != nil || repoNumber < 1 || repoNumber > 4 {
+		return 0, fmt.Errorf("unexpected repo name %q, it has to be repo1 to repo4", repoName)
 	}
-	return repoNumber
+	return repoNumber, nil
 }
 
 // Reserve the full "-repo1-full" suffix within Kubernetes' 52-character CronJob limit.
@@ -3696,8 +3709,8 @@ func (c *Cluster) getPgbackrestJobName(repoName, backupType string) string {
 	return backupJobPrefix(c.Name) + repoName + "-" + backupType
 }
 
-func (c *Cluster) generateMultisiteEnvVars(site string) ([]v1.EnvVar, []cpov1.AdditionalVolume) {
-	clsConf := c.Spec.Multisite
+func (c *Cluster) generateMultisiteEnvVars(spec *cpov1.PostgresSpec, site string) ([]v1.EnvVar, []cpov1.AdditionalVolume) {
+	clsConf := spec.Multisite
 	if clsConf == nil {
 		clsConf = new(cpov1.Multisite)
 	}

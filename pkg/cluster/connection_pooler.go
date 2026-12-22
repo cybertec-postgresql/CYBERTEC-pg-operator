@@ -43,6 +43,9 @@ type ConnectionPoolerObjects struct {
 	// this, we can remember the result in memory at least until the next
 	// restart.
 	LookupFunction bool
+	// schema and user the lookup function was installed for
+	lookupSchema string
+	lookupUser   string
 	// Careful with referencing cluster.spec this object pointer changes
 	// during runtime and lifetime of cluster
 }
@@ -907,7 +910,8 @@ func (c *Cluster) syncConnectionPooler(oldSpec, newSpec *cpov1.Postgresql, Looku
 
 			// in this case also do not forget to install lookup function
 			// skip installation in standby clusters, since they are read-only
-			if !c.ConnectionPooler[role].LookupFunction && c.Spec.StandbyCluster == nil {
+			// or while the database is stopped, the next sync installs it then
+			if c.Spec.StandbyCluster == nil && c.getNumberOfInstances(&c.Spec) > 0 && !c.restoreInProgress() {
 				connectionPooler := c.Spec.ConnectionPooler
 				specSchema := ""
 				specUser := ""
@@ -925,10 +929,15 @@ func (c *Cluster) syncConnectionPooler(oldSpec, newSpec *cpov1.Postgresql, Looku
 					specUser,
 					c.OpConfig.ConnectionPooler.User)
 
-				if err = LookupFunction(schema, user); err != nil {
-					return NoSync, err
+				pooler := c.ConnectionPooler[role]
+				if !pooler.LookupFunction || pooler.lookupSchema != schema || pooler.lookupUser != user {
+					if err = LookupFunction(schema, user); err != nil {
+						return NoSync, err
+					}
+					pooler.LookupFunction = true
+					pooler.lookupSchema = schema
+					pooler.lookupUser = user
 				}
-				c.ConnectionPooler[role].LookupFunction = true
 			}
 
 			if reason, err = c.syncConnectionPoolerWorker(oldSpec, newSpec, role); err != nil {
@@ -1069,7 +1078,17 @@ func (c *Cluster) syncConnectionPoolerWorker(oldSpec, newSpec *cpov1.Postgresql,
 			syncReason = append(syncReason, "pod template labels changed")
 		}
 
-		if labelsSync || specSync || defaultsSync || templateSync {
+		// a change whose sync failed earlier is no longer visible in the specs
+		liveSync := false
+		if current, wanted := deployment.Spec, desired.Spec; !reflect.DeepEqual(current.Replicas, wanted.Replicas) ||
+			len(current.Template.Spec.Containers) != len(wanted.Template.Spec.Containers) ||
+			!compareEnv(current.Template.Spec.Containers[constants.ConnectionPoolerContainer].Env,
+				wanted.Template.Spec.Containers[constants.ConnectionPoolerContainer].Env) {
+			liveSync = true
+			syncReason = append(syncReason, "deployment does not match the desired state")
+		}
+
+		if labelsSync || specSync || defaultsSync || templateSync || liveSync {
 			c.logger.Infof("update connection pooler deployment %s, reason: %+v", c.connectionPoolerName(role), syncReason)
 
 			deployment, err = updateConnectionPoolerDeployment(c.KubeClient, desired)
@@ -1130,6 +1149,7 @@ func (c *Cluster) syncConnectionPoolerWorker(oldSpec, newSpec *cpov1.Postgresql,
 			c.ConnectionPooler[role].Service = newService
 			c.logger.Infof("%s service %q is in the desired state now", role, util.NameFromMeta(desiredSvc.ObjectMeta))
 		}
+		c.rememberServiceAnnotations(desiredSvc)
 		return NoSync, nil
 	}
 
@@ -1149,6 +1169,7 @@ func (c *Cluster) syncConnectionPoolerWorker(oldSpec, newSpec *cpov1.Postgresql,
 		return NoSync, err
 	}
 	c.ConnectionPooler[role].Service = newService
+	c.rememberServiceAnnotations(serviceSpec)
 
 	return NoSync, nil
 }

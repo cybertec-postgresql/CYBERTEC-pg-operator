@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/retryutil"
@@ -13,8 +14,12 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/cluster"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util"
 )
+
+// time between two attempts to move the master pods off a node
+var masterPodMoveRetryInterval = 1 * time.Minute
 
 func (c *Controller) nodeListFunc(options metav1.ListOptions) (runtime.Object, error) {
 	opts := metav1.ListOptions{
@@ -46,7 +51,8 @@ func (c *Controller) nodeAdd(obj interface{}) {
 
 	// check if the node became not ready while the operator was down (otherwise we would have caught it in nodeUpdate)
 	if !c.nodeIsReady(node) {
-		c.moveMasterPodsOffNode(node)
+		// the retries must not block the events of the other nodes
+		go c.moveMasterPodsOffNode(node)
 	}
 }
 
@@ -71,8 +77,7 @@ func (c *Controller) nodeUpdate(prev, cur interface{}) {
 		return
 	}
 
-	c.moveMasterPodsOffNode(nodeCur)
-
+	go c.moveMasterPodsOffNode(nodeCur)
 }
 
 func (c *Controller) nodeIsReady(node *v1.Node) bool {
@@ -101,7 +106,7 @@ func (c *Controller) attemptToMoveMasterPodsOffNode(node *v1.Node) error {
 		}
 	}
 
-	clusters := make(map[*cluster.Cluster]bool)
+	clusters := make(map[spec.NamespacedName]*cluster.Cluster)
 	masterPods := make(map[*v1.Pod]*cluster.Cluster)
 	movedPods := 0
 	for _, pod := range nodePods {
@@ -125,15 +130,18 @@ func (c *Controller) attemptToMoveMasterPodsOffNode(node *v1.Node) error {
 			continue
 		}
 
-		if !clusters[cl] {
-			clusters[cl] = true
-		}
-
+		clusters[clusterName] = cl
 		masterPods[pod] = cl
 	}
 
-	for cl := range clusters {
-		cl.Lock()
+	// several nodes are handled at the same time: take the locks in the same order everywhere
+	clusterNames := make([]spec.NamespacedName, 0, len(clusters))
+	for name := range clusters {
+		clusterNames = append(clusterNames, name)
+	}
+	sort.Slice(clusterNames, func(i, j int) bool { return clusterNames[i].String() < clusterNames[j].String() })
+	for _, name := range clusterNames {
+		clusters[name].Lock()
 	}
 
 	for pod, cl := range masterPods {
@@ -146,7 +154,7 @@ func (c *Controller) attemptToMoveMasterPodsOffNode(node *v1.Node) error {
 		}
 	}
 
-	for cl := range clusters {
+	for _, cl := range clusters {
 		cl.Unlock()
 	}
 
@@ -174,11 +182,12 @@ func (c *Controller) nodeDelete(obj interface{}) {
 
 func (c *Controller) moveMasterPodsOffNode(node *v1.Node) {
 	// retry to move master until configured timeout is reached
-	err := retryutil.Retry(1*time.Minute, c.opConfig.MasterPodMoveTimeout,
+	err := retryutil.Retry(masterPodMoveRetryInterval, c.opConfig.MasterPodMoveTimeout,
 		func() (bool, error) {
 			err := c.attemptToMoveMasterPodsOffNode(node)
 			if err != nil {
-				return false, err
+				c.logger.Warningf("could not move all master pods from the node %q yet: %v", node.Name, err)
+				return false, nil
 			}
 			return true, nil
 		},

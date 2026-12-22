@@ -283,3 +283,22 @@ func TestSetPostgresParameters(t *testing.T) {
 	}
 
 }
+
+func TestGetConfigWithoutParameters(t *testing.T) {
+	for _, body := range []string{
+		`{"ttl": 30, "postgresql": {"use_slots": true}}`,
+		`{"ttl": 30, "postgresql": {"parameters": null}}`,
+		`{"ttl": 30, "postgresql": null}`,
+	} {
+		ctrl := gomock.NewController(t)
+		mockClient := mocks.NewMockHTTPClient(ctrl)
+		mockClient.EXPECT().Get(gomock.Any()).Return(
+			&http.Response{StatusCode: 200, Body: ioutil.NopCloser(bytes.NewReader([]byte(body)))}, nil)
+
+		config, parameters, err := New(logger, mockClient).GetConfig(newMockPod("192.168.100.1"))
+		if err != nil || config.TTL != 30 || len(parameters) != 0 {
+			t.Errorf("%s: unexpected result: %v, %v, %v", body, config, parameters, err)
+		}
+		ctrl.Finish()
+	}
+}

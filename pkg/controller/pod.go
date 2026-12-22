@@ -7,6 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/tools/cache"
 
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/cluster"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
@@ -64,6 +65,10 @@ func (c *Controller) podUpdate(prev, cur interface{}) {
 }
 
 func (c *Controller) podDelete(obj interface{}) {
+	// the informer missed the deletion and passes the last known state
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
 
 	if pod, ok := obj.(*v1.Pod); ok {
 		c.preparePodEventForDispatch(pod, nil, cluster.PodEventDelete)

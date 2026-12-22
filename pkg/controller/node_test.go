@@ -1,11 +1,16 @@
 package controller
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 const (
@@ -91,5 +96,27 @@ func TestNodeIsReady(t *testing.T) {
 			t.Errorf("%s: expected response %t does not match the actual %t for the node %#v",
 				testName, tt.out, isReady, tt.in)
 		}
+	}
+}
+
+func TestMoveMasterPodsIsRetried(t *testing.T) {
+	defer func(interval time.Duration) { masterPodMoveRetryInterval = interval }(masterPodMoveRetryInterval)
+	masterPodMoveRetryInterval = time.Millisecond
+
+	client := fake.NewSimpleClientset()
+	attempts := 0
+	client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		attempts++
+		if attempts < 3 {
+			return true, nil, errors.New("not now")
+		}
+		return true, &v1.PodList{}, nil
+	})
+	c := newNodeTestController()
+	c.KubeClient.PodsGetter = client.CoreV1()
+	c.opConfig.MasterPodMoveTimeout = 50 * time.Millisecond
+	c.moveMasterPodsOffNode(makeNode(nil, false))
+	if attempts != 3 {
+		t.Errorf("expected 3 attempts, got %d", attempts)
 	}
 }

@@ -493,11 +493,14 @@ func (c *Cluster) generateConnectionPoolerDeployment(connectionPooler *Connectio
 			k8sutil.Int32ToPointer(1))
 	}
 
-	if *numberOfInstances < constants.ConnectionPoolerMinInstances {
+	instances := *numberOfInstances
+	if instances < constants.ConnectionPoolerMinInstances {
 		msg := "adjusted number of connection pooler instances from %d to %d"
-		c.logger.Warningf(msg, *numberOfInstances, constants.ConnectionPoolerMinInstances)
-
-		*numberOfInstances = constants.ConnectionPoolerMinInstances
+		c.logger.Warningf(msg, instances, constants.ConnectionPoolerMinInstances)
+		instances = constants.ConnectionPoolerMinInstances
+	}
+	if isHibernationRequested(spec) {
+		instances = 0
 	}
 
 	if err != nil {
@@ -519,7 +522,7 @@ func (c *Cluster) generateConnectionPoolerDeployment(connectionPooler *Connectio
 			OwnerReferences: c.ownerReferences(),
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: numberOfInstances,
+			Replicas: &instances,
 			Selector: c.connectionPoolerLabels(false, connectionPooler.Role, false),
 			Template: *podTemplate,
 		},
@@ -788,14 +791,6 @@ func (c *Cluster) needSyncConnectionPoolerDefaults(Config *Config, spec *cpov1.C
 	if spec == nil {
 		spec = &cpov1.ConnectionPooler{}
 	}
-	if spec.NumberOfInstances == nil &&
-		*deployment.Spec.Replicas != *config.NumberOfInstances {
-
-		sync = true
-		msg := fmt.Sprintf("numberOfInstances is different (having %d, required %d)",
-			*deployment.Spec.Replicas, *config.NumberOfInstances)
-		reasons = append(reasons, msg)
-	}
 
 	if spec.DockerImage == "" &&
 		poolerContainer.Image != config.Image {
@@ -900,6 +895,9 @@ func logPoolerEssentials(log *logrus.Entry, oldSpec, newSpec *cpov1.Postgresql) 
 	log.Debugf("syncing connection pooler (master, replica) from (%v, %v) to (%v, %v)", v[0], v[1], v[2], v[3])
 }
 
+// syncConnectionPooler synchronizes connection pooler resources. A nil
+// LookupFunction skips installing the lookup function, which is needed while
+// the cluster is hibernated or its pods are not ready yet.
 func (c *Cluster) syncConnectionPooler(oldSpec, newSpec *cpov1.Postgresql, LookupFunction InstallFunction) (SyncReason, error) {
 
 	var reason SyncReason
@@ -942,8 +940,9 @@ func (c *Cluster) syncConnectionPooler(oldSpec, newSpec *cpov1.Postgresql, Looku
 			// in between
 
 			// in this case also do not forget to install lookup function
-			// skip installation in standby clusters, since they are read-only
-			if !c.ConnectionPooler[role].LookupFunction && c.Spec.StandbyCluster == nil {
+			// skip installation in standby clusters, since they are read-only,
+			// and while hibernated or when the caller explicitly disables it
+			if LookupFunction != nil && !isHibernationRequested(&newSpec.Spec) && !c.ConnectionPooler[role].LookupFunction && c.Spec.StandbyCluster == nil {
 				connectionPooler := c.Spec.ConnectionPooler
 				specSchema := ""
 				specUser := ""
@@ -1091,6 +1090,12 @@ func (c *Cluster) syncConnectionPoolerWorker(oldSpec, newSpec *cpov1.Postgresql,
 			syncReason = append(syncReason, "labels changed")
 		}
 
+		replicasSync := deployment.Spec.Replicas == nil || desired.Spec.Replicas == nil ||
+			*deployment.Spec.Replicas != *desired.Spec.Replicas
+		if replicasSync {
+			syncReason = append(syncReason, "numberOfInstances is different")
+		}
+
 		if oldSpec != nil {
 			specSync, specReason = needSyncConnectionPoolerSpecs(oldSpec.Spec.ConnectionPooler, newSpec.Spec.ConnectionPooler, c.logger)
 			syncReason = append(syncReason, specReason...)
@@ -1105,7 +1110,7 @@ func (c *Cluster) syncConnectionPoolerWorker(oldSpec, newSpec *cpov1.Postgresql,
 			syncReason = append(syncReason, "pod template labels changed")
 		}
 
-		if labelsSync || specSync || defaultsSync || templateSync {
+		if labelsSync || specSync || replicasSync || defaultsSync || templateSync {
 			c.logger.Infof("update connection pooler deployment %s, reason: %+v", c.connectionPoolerName(role), syncReason)
 
 			deployment, err = updateConnectionPoolerDeployment(c.KubeClient, desired)

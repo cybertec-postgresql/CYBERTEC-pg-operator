@@ -38,6 +38,7 @@ weight: 331
 | [env](#env)                    | array   | false     | Allows you to add custom environment variables to all cluster containers |
 | [initContainers](#initcontainers) | array   | false    | Enables the definition of init-containers |
 | [labels](#labels)              | object  | false     | Allows you to add custom labels to all cluster pods |
+| [lifecycle](#lifecycle)        | object  | false     | Controls cluster hibernation. Set `phase: "stopped"` to scale down the cluster without deleting its persistent volumes |
 | logicalBackupSchedule          | string  | false     | Enables the scheduling of logical backups based on cron-syntax. Example: `30 00 * * *` |
 | maintenanceWindows             | array   | false     | Enables the definition of maintenance windows for the cluster. Example: `Sat:00:00-04:00` |
 | masterServiceAnnotations       | map     | false     | Enables the definition of annotations for the Primary Service |
@@ -159,6 +160,16 @@ key, operator, value, effect and tolerationSeconds |
 | ------------------------------ |:-------:| ---------:| ------------------:|
 | <key>                          | string  | true      | Namefield for the label |
 | <value>                        | string  | true      | Value for the label |
+
+{{< back >}}
+
+---
+
+#### lifecycle
+
+| Name                           | Type    | required  | Description        |
+| ------------------------------ |:-------:| ---------:| ------------------:|
+| phase                          | string  | false     | Desired lifecycle state of the cluster. Set to `"stopped"` to hibernate the cluster by scaling the PostgreSQL StatefulSet and connection poolers to zero and suspending backup CronJobs. Remove the field or set it to an empty string to wake the cluster up. |
 
 {{< back >}}
 
@@ -503,5 +514,12 @@ key, operator, value, effect and tolerationSeconds |
 | Name                           | Type    | required  | Description        |
 | ------------------------------ |:-------:| ---------:| ------------------:|
 | PostgresClusterStatus          | string  | false     | Shows the cluster status. Filled by the Operator |
+
+Possible values include `Creating`, `Updating`, `Running`, `UpdateFailed`, `SyncFailed`, `CreateFailed`, `Restoring`, `Stopping`, and `Stopped`.
+
+- `Stopping`: hibernation is requested and the PostgreSQL StatefulSet or its pods are still terminating.
+- `Stopped`: hibernation is complete; the StatefulSet is scaled to zero and no PostgreSQL pods remain.
+
+The cluster returns to `Updating` while waking up from hibernation and reports `Running` once the pods are ready. See [Cluster hibernation](/CYBERTEC-pg-operator/lifecycle/hibernation/) for details.
 
 {{< back >}}

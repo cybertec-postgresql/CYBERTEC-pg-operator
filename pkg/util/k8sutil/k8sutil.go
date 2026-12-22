@@ -216,37 +216,6 @@ func (client *KubernetesClient) SetPostgresCRDStatus(clusterName spec.Namespaced
 	return pg, nil
 }
 
-// UpdatePostgresCR updates the full Postgresql resource, including spec and metadata.
-func (client *KubernetesClient) UpdatePostgresCR(clusterName spec.NamespacedName, pg *apicpov1.Postgresql) (*apicpov1.Postgresql, error) {
-	updated, err := client.PostgresqlsGetter.Postgresqls(clusterName.Namespace).Update(context.TODO(), pg, metav1.UpdateOptions{})
-	if err != nil {
-		return updated, fmt.Errorf("could not update PostgresCR: %v", err)
-	}
-
-	return updated, nil
-}
-
-// PatchPostgresCR applies a merge patch to the Postgresql resource.
-func (client *KubernetesClient) PatchPostgresCR(clusterName spec.NamespacedName, patch []byte) (*apicpov1.Postgresql, error) {
-	updated, err := client.PostgresqlsGetter.Postgresqls(clusterName.Namespace).Patch(
-		context.TODO(), clusterName.Name, types.MergePatchType, patch, metav1.PatchOptions{})
-	if err != nil {
-		return updated, fmt.Errorf("could not patch PostgresCR: %v", err)
-	}
-
-	return updated, nil
-}
-
-// UpdatePostgresStatus writes the full Postgresql status subresource.
-func (client *KubernetesClient) UpdatePostgresStatus(clusterName spec.NamespacedName, pg *apicpov1.Postgresql) (*apicpov1.Postgresql, error) {
-	updated, err := client.PostgresqlsGetter.Postgresqls(clusterName.Namespace).UpdateStatus(context.TODO(), pg, metav1.UpdateOptions{})
-	if err != nil {
-		return updated, fmt.Errorf("could not update Postgres status: %v", err)
-	}
-
-	return updated, nil
-}
-
 func (client *KubernetesClient) SetCRDRestoreStatus(clusterName spec.NamespacedName, restoreId string) (*apicpov1.Postgresql, error) {
 	var pg *apicpov1.Postgresql
 	type PS struct {
@@ -322,6 +291,13 @@ func SameLogicalBackupJob(cur, new *batchv1.CronJob) (match bool, reason string)
 	if newPgVersion != curPgVersion {
 		return false, fmt.Sprintf("new job's env PG_VERSION %q does not match the current one %q",
 			newPgVersion, curPgVersion)
+	}
+
+	newSuspended := new.Spec.Suspend != nil && *new.Spec.Suspend
+	curSuspended := cur.Spec.Suspend != nil && *cur.Spec.Suspend
+	if newSuspended != curSuspended {
+		return false, fmt.Sprintf("new job's suspend %t does not match the current one %t",
+			newSuspended, curSuspended)
 	}
 
 	return true, ""

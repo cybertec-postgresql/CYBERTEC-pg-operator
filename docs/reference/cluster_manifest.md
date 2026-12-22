@@ -449,13 +449,14 @@ lifecycle:
   to an empty string to wake a stopped cluster. The CRD accepts `""` and
   `"stopped"`; no other values are valid.
 
-The operator stores the previous `numberOfInstances` and pooler replica counts
-in `status.previousNumberOfInstances` and `status.previousPoolerInstances`.
-It scales the PostgreSQL StatefulSet and poolers to zero and suspends logical
-and pgBackRest backup CronJobs. While the cluster is `Stopping` or `Stopped`,
-spec changes are blocked. If `status.previousNumberOfInstances` is zero (for
-example after a partial write), set `spec.numberOfInstances` to a positive
-value to wake the cluster manually.
+When `phase` is `"stopped"`, the operator scales the PostgreSQL StatefulSet and
+connection poolers to zero, suspends logical and pgBackRest backup CronJobs, and
+retains persistent volumes. Hibernation also scales to zero when `min_instances`
+is configured. The status is `Stopping` while pods are terminating and `Stopped`
+once they are gone. Configuration changes are still applied while stopping or
+stopped without waking the cluster. Remove `phase` or set it to an empty string
+to wake up; the status reports `Updating` until the pods are ready and `Running`
+afterwards.
 
 ## Volume properties
 

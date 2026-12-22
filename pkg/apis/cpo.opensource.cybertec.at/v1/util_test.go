@@ -812,12 +812,10 @@ func TestLifecyclePhaseStopped(t *testing.T) {
 	}
 }
 
-func TestPostgresStatusLifecycleFieldsJSONRoundTrip(t *testing.T) {
+func TestPostgresStatusJSONRoundTrip(t *testing.T) {
 	in := PostgresStatus{
-		PostgresClusterStatus:     ClusterStatusStopped,
-		RestoreID:                 "restore-123",
-		PreviousNumberOfInstances: 3,
-		PreviousPoolerInstances:   map[string]int32{"master": 2, "replica": 1},
+		PostgresClusterStatus: ClusterStatusStopped,
+		RestoreID:             "restore-123",
 	}
 
 	data, err := json.Marshal(in)

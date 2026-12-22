@@ -1009,16 +1009,5 @@ spec:
                       - repos
           status:
             type: object
-            properties:
-              PostgresClusterStatus:
-                type: string
-              RestoreID:
-                type: string
-              previousNumberOfInstances:
-                format: int32
-                type: integer
-              previousPoolerInstances:
-                type: object
-                additionalProperties:
-                  format: int32
-                  type: integer
+            additionalProperties:
+              type: string

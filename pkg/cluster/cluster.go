@@ -34,7 +34,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -289,7 +288,11 @@ func (c *Cluster) Create() (err error) {
 
 	defer func() {
 		if err == nil {
-			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusRunning) //TODO: are you sure it's running?
+			if isHibernationRequested(&c.Postgresql.Spec) {
+				c.KubeClient.SetPostgresCRDStatus(c.clusterName(), c.derivedHibernationStatus())
+			} else {
+				c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusRunning) //TODO: are you sure it's running?
+			}
 		} else {
 			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusAddFailed)
 		}
@@ -449,7 +452,7 @@ func (c *Cluster) Create() (err error) {
 	// something fails, report warning
 	c.createConnectionPooler(c.installLookupFunction)
 
-	if c.Spec.Monitoring != nil {
+	if c.Spec.Monitoring != nil && c.getNumberOfInstances(&c.Spec) > 0 {
 		c.addMonitoringPermissions()
 	}
 
@@ -458,7 +461,7 @@ func (c *Cluster) Create() (err error) {
 		c.replicationSlots[slotName] = desiredSlot
 	}
 
-	if len(c.Spec.Streams) > 0 {
+	if len(c.Spec.Streams) > 0 && c.getNumberOfInstances(&c.Spec) > 0 {
 		// creating streams requires syncing the statefulset first
 		err = c.syncStatefulSet()
 		if err != nil {
@@ -934,82 +937,30 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Block spec changes while the cluster is stopping or stopped. Waking up
-	// clears lifecycle.phase, which is explicitly allowed below.
-	blocked, err := c.shouldBlockLifecycleUpdate(newSpec)
-	if err != nil {
-		return err
-	}
-	if blocked {
-		return nil
-	}
+	previousStatus := newSpec.Status.PostgresClusterStatus
+	oldHibernated := isHibernationRequested(&oldSpec.Spec)
+	hibernated := isHibernationRequested(&newSpec.Spec)
+	lifecycleChanged := !reflect.DeepEqual(oldSpec.Spec.Lifecycle, newSpec.Spec.Lifecycle)
+	wakeInProgress := isWakeInProgress(previousStatus, oldHibernated, &newSpec.Spec)
 
-	// Handle lifecycle transitions before the normal update path so the
-	// cluster is never treated as an ordinary spec update.
-	handled, err := c.handleHibernateAndWakeUp(newSpec)
-	if err != nil {
-		return err
+	if !hibernated {
+		c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusUpdating)
 	}
-	if handled {
-		return nil
-	}
-
-	// A stopped cluster without a usable wake signal has no normal update path.
-	if c.Status.Stopped() {
-		return nil
-	}
-
-	// Do not clobber a lifecycle status already written by a previous update.
-	isLifecycleActive := newSpec.Status.PostgresClusterStatus == cpov1.ClusterStatusUpdating ||
-		newSpec.Status.PostgresClusterStatus == cpov1.ClusterStatusStopping ||
-		newSpec.Status.PostgresClusterStatus == cpov1.ClusterStatusStopped
-
-	if !isLifecycleActive {
-		newSpec.Status = *c.Status.DeepCopy()
-		newSpec.Status.PostgresClusterStatus = cpov1.ClusterStatusUpdating
-		pgUpdated, err := c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusUpdating)
-		if err != nil {
-			return fmt.Errorf("could not set cluster status to updating: %w", err)
-		}
-		newSpec.ResourceVersion = pgUpdated.ResourceVersion
-		newSpec.Status = pgUpdated.Status
-	}
-
-	if !isInMaintenanceWindow(newSpec.Spec.MaintenanceWindows) {
-		// do not apply any major version related changes yet
-		newSpec.Spec.PostgresqlParam.PgVersion = oldSpec.Spec.PostgresqlParam.PgVersion
-	}
-
-	if !isLifecycleActive {
-		c.setSpec(newSpec)
-	} else {
-		cached, _ := c.GetSpec()
-		// Watch events can carry a status that predates the latest lifecycle
-		// write. Preserve the authoritative status, but take metadata and spec
-		// from the event so user edits are not dropped.
-		merged := newSpec.DeepCopy()
-		merged.Status = cached.Status
-		c.setSpec(merged)
-	}
+	c.setSpec(newSpec)
 
 	defer func() {
-		if isLifecycleActive {
+		if hibernated {
+			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), c.derivedHibernationStatus())
 			return
 		}
-
-		currentStatus := newSpec.Status.DeepCopy()
-		newSpec.Status.PostgresClusterStatus = cpov1.ClusterStatusRunning
-		if updateFailed {
-			newSpec.Status.PostgresClusterStatus = cpov1.ClusterStatusUpdateFailed
+		if status, ok := c.wakeStatus(previousStatus, oldHibernated, &newSpec.Spec, cpov1.ClusterStatusUpdateFailed, updateFailed); ok {
+			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), status)
+			return
 		}
-
-		if !equality.Semantic.DeepEqual(currentStatus, &newSpec.Status) {
-			pgUpdatedStatus, err := c.KubeClient.SetPostgresCRDStatus(c.clusterName(), newSpec.Status.PostgresClusterStatus)
-			if err != nil {
-				c.logger.Warningf("could not set cluster status: %v", err)
-				return
-			}
-			c.setSpec(pgUpdatedStatus)
+		if updateFailed {
+			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusUpdateFailed)
+		} else {
+			c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusRunning)
 		}
 	}()
 
@@ -1153,7 +1104,7 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 			}
 
 			c.logger.Info("a pgbackrest config has been successfully created")
-			if repoLabelsChanged || !reflect.DeepEqual(oldSpec.Spec.Backup, newSpec.Spec.Backup) {
+			if repoLabelsChanged || lifecycleChanged || !reflect.DeepEqual(oldSpec.Spec.Backup, newSpec.Spec.Backup) {
 				if err := c.syncPgbackrestJob(false); err != nil {
 					err = fmt.Errorf("could not create a k8s cron job for pgbackrest: %v", err)
 					updateFailed = true
@@ -1227,6 +1178,18 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 		}
 	}()
 
+	// Determine whether the cluster still needs to wait for its pods before talk
+	// to PostgreSQL, for example while waking up from hibernation.
+	podsReady := true
+	if wakeInProgress {
+		ready, readyErr := c.postgresStatefulSetReady(&newSpec.Spec)
+		if readyErr != nil {
+			c.logger.Warningf("could not determine whether cluster pods are ready: %v", readyErr)
+			ready = false
+		}
+		podsReady = ready
+	}
+
 	// add or remove standby_cluster section from Patroni config depending on changes in standby section
 	if !reflect.DeepEqual(oldSpec.Spec.StandbyCluster, newSpec.Spec.StandbyCluster) {
 		if err := c.syncStandbyClusterConfiguration(); err != nil {
@@ -1235,7 +1198,7 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	}
 
 	// pod disruption budget
-	if oldSpec.Spec.NumberOfInstances != newSpec.Spec.NumberOfInstances {
+	if oldSpec.Spec.NumberOfInstances != newSpec.Spec.NumberOfInstances || lifecycleChanged {
 		c.logger.Debug("syncing pod disruption budgets")
 		if err := c.syncPodDisruptionBudget(true); err != nil {
 			c.logger.Errorf("could not sync pod disruption budget: %v", err)
@@ -1267,11 +1230,10 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 
 		}
 
-		// apply schedule changes
-		// this is the only parameter of logical backups a user can overwrite in the cluster manifest
+		// apply schedule or lifecycle suspension changes
 		if (oldSpec.Spec.EnableLogicalBackup && newSpec.Spec.EnableLogicalBackup) &&
-			(newSpec.Spec.LogicalBackupSchedule != oldSpec.Spec.LogicalBackupSchedule) {
-			c.logger.Debugf("updating schedule of the backup cron job")
+			(newSpec.Spec.LogicalBackupSchedule != oldSpec.Spec.LogicalBackupSchedule || lifecycleChanged) {
+			c.logger.Debugf("updating logical backup cron job")
 			if err := c.syncLogicalBackupJob(); err != nil {
 				c.logger.Errorf("could not sync logical backup jobs: %v", err)
 				updateFailed = true
@@ -1280,9 +1242,13 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 
 	}()
 
+	instancesReady := c.getNumberOfInstances(&newSpec.Spec) > 0 &&
+		(!wakeInProgress || podsReady)
+
 	// Ensure the cluster has a leader when there is a database to query.
 	leaderNotReady := false
-	needDBAccess := !(c.databaseAccessDisabled() || c.getNumberOfInstances(&c.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress())
+	needDBAccess := instancesReady &&
+		!(c.databaseAccessDisabled() || newSpec.Spec.StandbyCluster != nil || c.restoreInProgress())
 	if needDBAccess {
 		if err := c.waitForLeader(60 * time.Second); err != nil {
 			c.logger.Infof("Postgres not yet ready for writes (Patroni leader election pending?). Skipping DB sync until next loop: %v", err)
@@ -1292,7 +1258,7 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	}
 
 	// Roles and Databases
-	if !leaderNotReady && !userInitFailed && !(c.databaseAccessDisabled() || c.getNumberOfInstances(&c.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress()) {
+	if needDBAccess && !leaderNotReady && !userInitFailed {
 		c.logger.Debugf("syncing roles")
 		if err := c.syncRoles(); err != nil {
 			c.logger.Errorf("could not sync roles: %v", err)
@@ -1315,20 +1281,20 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 		}
 	}
 
-	// Sync connection pooler. Before actually doing sync reset lookup
-	// installation flag, since manifest updates could add another db which we
-	// need to process. In the future we may want to do this more careful and
-	// check which databases we need to process, but even repeating the whole
-	// installation process should be good enough.
-	if c.getNumberOfInstances(&newSpec.Spec) > 0 {
-		if _, err := c.syncConnectionPooler(oldSpec, newSpec, c.installLookupFunction); err != nil {
-			c.logger.Errorf("could not sync connection pooler: %v", err)
-			updateFailed = true
-		}
+	// Sync the connection pooler even while hibernated so its replicas follow
+	// the lifecycle phase. Skip the lookup function while its pods are not
+	// ready yet.
+	lookupFunction := c.installLookupFunction
+	if wakeInProgress && !podsReady {
+		lookupFunction = nil
+	}
+	if _, err := c.syncConnectionPooler(oldSpec, newSpec, lookupFunction); err != nil {
+		c.logger.Errorf("could not sync connection pooler: %v", err)
+		updateFailed = true
 	}
 
 	// Check if we need to call addMonitoringPermissions-func
-	if c.Spec.Monitoring != nil {
+	if c.Spec.Monitoring != nil && instancesReady {
 		if err := c.addMonitoringPermissions(); err != nil {
 			c.logger.Errorf("could not add monitoring permissions: %v", err)
 			updateFailed = true
@@ -1343,7 +1309,7 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	}
 
 	// streams
-	if len(newSpec.Spec.Streams) > 0 {
+	if len(newSpec.Spec.Streams) > 0 && instancesReady {
 		if err := c.syncStreams(); err != nil {
 			c.logger.Errorf("could not sync streams: %v", err)
 			updateFailed = true
@@ -1353,14 +1319,14 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	// If we are requested to replace database contents with a restore only do so after we have everything
 	// properly set up, but before we try to run the upgrade.
 	restoreId := newSpec.Spec.GetBackup().GetRestoreID()
-	if restoreId != "" && newSpec.Status.RestoreID != restoreId || c.RestoreCM != nil {
+	if (restoreId != "" && newSpec.Status.RestoreID != restoreId || c.RestoreCM != nil) && instancesReady {
 		if err := c.processRestore(newSpec); err != nil {
 			c.logger.Errorf("restoring backup failed: %v", err)
 			updateFailed = true
 		}
 	}
 
-	if !updateFailed && c.getNumberOfInstances(&newSpec.Spec) > 0 {
+	if !updateFailed && instancesReady {
 		if upgradeErr := c.executeMajorVersionUpgrade(); upgradeErr != nil {
 			c.logger.Errorf("major version upgrade failed: %v", upgradeErr)
 			updateFailed = true

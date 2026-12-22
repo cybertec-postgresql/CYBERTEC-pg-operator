@@ -246,10 +246,8 @@ type UserFlags []string
 
 // PostgresStatus contains status of the PostgreSQL cluster (running, creation failed etc.)
 type PostgresStatus struct {
-	PostgresClusterStatus     string           `json:"PostgresClusterStatus"`
-	RestoreID                 string           `json:"RestoreID"`
-	PreviousNumberOfInstances int32            `json:"previousNumberOfInstances,omitempty"`
-	PreviousPoolerInstances   map[string]int32 `json:"previousPoolerInstances,omitempty"`
+	PostgresClusterStatus string `json:"PostgresClusterStatus"`
+	RestoreID             string `json:"RestoreID"`
 }
 
 // ConnectionPooler Options for connection pooler

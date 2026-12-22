@@ -1754,9 +1754,9 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 		persistentVolumeClaimRetentionPolicy.WhenScaled = appsv1.RetainPersistentVolumeClaimRetentionPolicyType
 	}
 
-	// Hibernation scales the cluster to zero. Never let that delete the data
-	// volumes, even if the operator is configured with when_scaled=delete.
-	if spec.Lifecycle != nil && spec.Lifecycle.Phase.Stopped() {
+	// Hibernation scales the cluster to zero and retains its data volumes,
+	// even when when_scaled=delete is configured.
+	if isHibernationRequested(spec) {
 		persistentVolumeClaimRetentionPolicy.WhenScaled = appsv1.RetainPersistentVolumeClaimRetentionPolicyType
 	}
 
@@ -2314,10 +2314,9 @@ func (c *Cluster) getNumberOfInstances(spec *cpov1.PostgresSpec) int32 {
 	cur := spec.NumberOfInstances
 	newcur := cur
 
-	// Hibernation must be able to scale to zero even when min_instances is
-	// configured. Without this bypass the operator would immediately scale the
-	// cluster back up before it can reach Stopped.
-	if cur == 0 && spec.Lifecycle != nil && spec.Lifecycle.Phase.Stopped() {
+	// Hibernation scales the cluster to zero even when min_instances is
+	// configured.
+	if isHibernationRequested(spec) {
 		return 0
 	}
 
@@ -2939,7 +2938,7 @@ func (c *Cluster) generatePodDisruptionBudget() *policyv1.PodDisruptionBudget {
 	pdbEnabled := c.OpConfig.EnablePodDisruptionBudget
 
 	// if PodDisruptionBudget is disabled or if there are no DB pods, set the budget to 0.
-	if (pdbEnabled != nil && !(*pdbEnabled)) || c.Spec.NumberOfInstances <= 1 {
+	if (pdbEnabled != nil && !(*pdbEnabled)) || isHibernationRequested(&c.Spec) || c.Spec.NumberOfInstances <= 1 {
 		minAvailable = intstr.FromInt(0)
 	}
 
@@ -3067,6 +3066,8 @@ func (c *Cluster) generateLogicalBackupJob() (*batchv1.CronJob, error) {
 		schedule = c.OpConfig.LogicalBackupSchedule
 	}
 
+	suspend := isHibernationRequested(&c.Postgresql.Spec)
+
 	cronJob := &batchv1.CronJob{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        c.getLogicalBackupJobName(),
@@ -3078,6 +3079,7 @@ func (c *Cluster) generateLogicalBackupJob() (*batchv1.CronJob, error) {
 			Schedule:          schedule,
 			JobTemplate:       jobTemplateSpec,
 			ConcurrencyPolicy: batchv1.ForbidConcurrent,
+			Suspend:           &suspend,
 		},
 	}
 
@@ -3611,7 +3613,7 @@ func (c *Cluster) generatePgbackrestJob(spec *cpov1.PostgresSpec, backup *cpov1.
 		schedule = c.OpConfig.LogicalBackupSchedule
 	}
 
-	suspend := spec.Lifecycle != nil && spec.Lifecycle.Phase.Stopped()
+	suspend := isHibernationRequested(spec)
 
 	cronJob := &batchv1.CronJob{
 		ObjectMeta: metav1.ObjectMeta{

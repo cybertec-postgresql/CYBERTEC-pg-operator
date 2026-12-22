@@ -1641,25 +1641,9 @@ var PostgresCRDResourceValidation = apiextv1.CustomResourceValidation{
 			},
 			"status": {
 				Type: "object",
-				Properties: map[string]apiextv1.JSONSchemaProps{
-					"PostgresClusterStatus": {
+				AdditionalProperties: &apiextv1.JSONSchemaPropsOrBool{
+					Schema: &apiextv1.JSONSchemaProps{
 						Type: "string",
-					},
-					"RestoreID": {
-						Type: "string",
-					},
-					"previousNumberOfInstances": {
-						Type:   "integer",
-						Format: "int32",
-					},
-					"previousPoolerInstances": {
-						Type: "object",
-						AdditionalProperties: &apiextv1.JSONSchemaPropsOrBool{
-							Schema: &apiextv1.JSONSchemaProps{
-								Type:   "integer",
-								Format: "int32",
-							},
-						},
 					},
 				},
 			},

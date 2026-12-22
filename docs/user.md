@@ -1292,9 +1292,10 @@ spec:
     phase: "stopped"
 ```
 
-The operator stores the previous replica counts, scales the PostgreSQL
-StatefulSet and connection poolers to zero, suspends logical and pgBackRest
-backup CronJobs, and reports `Stopping` followed by `Stopped`.
+The operator scales the PostgreSQL StatefulSet and connection poolers to zero
+(even when `min_instances` is set), suspends logical and pgBackRest backup
+CronJobs, retains persistent volumes, and reports `Stopping` while pods are
+terminating and `Stopped` once they are gone.
 
 To wake the cluster up, remove `lifecycle.phase` or set it to an empty string:
 
@@ -1303,9 +1304,9 @@ spec:
   # lifecycle.phase is not set or is empty
 ```
 
-The operator restores the previous replica counts, resumes backup CronJobs,
-and reports `Updating` followed by `Running`.
+The operator restores the configured replica counts, resumes backup CronJobs,
+and reports `Updating` until the pods are ready and `Running` afterwards.
 
-While a cluster is `Stopping` or `Stopped`, configuration changes are blocked.
-A cluster that is fully `Stopped` is skipped during periodic reconciliation.
-Persistent volumes are retained for the whole hibernation cycle.
+Configuration changes are still applied while a cluster is `Stopping` or
+`Stopped` without waking it up. Persistent volumes are retained for the whole
+hibernation cycle.

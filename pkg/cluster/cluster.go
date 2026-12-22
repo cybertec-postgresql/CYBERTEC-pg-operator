@@ -422,6 +422,12 @@ func (c *Cluster) Create() (err error) {
 			return fmt.Errorf("could not sync prepared databases: %v", err)
 		}
 		c.logger.Infof("databases have been successfully created")
+
+		if c.Spec.Monitoring != nil {
+			if err := c.addMonitoringPermissions(); err != nil {
+				c.logger.Errorf("could not add monitoring permissions: %v", err)
+			}
+		}
 	}
 
 	if c.Postgresql.Spec.EnableLogicalBackup {
@@ -449,10 +455,6 @@ func (c *Cluster) Create() (err error) {
 	// Do not consider connection pooler as a strict requirement, and if
 	// something fails, report warning
 	c.createConnectionPooler(c.installLookupFunction)
-
-	if c.Spec.Monitoring != nil {
-		c.addMonitoringPermissions()
-	}
 
 	// remember slots to detect deletion from manifest
 	for slotName, desiredSlot := range c.Spec.Patroni.Slots {
@@ -711,9 +713,9 @@ func (c *Cluster) compareContainers(description string, setA, setB []v1.Containe
 		newCheck("new statefulset %s's %s (index %d) name does not match the current one",
 			func(a, b v1.Container) bool { return a.Name != b.Name }),
 		newCheck("new statefulset %s's %s (index %d) readiness probe does not match the current one",
-			func(a, b v1.Container) bool { return !reflect.DeepEqual(a.ReadinessProbe, b.ReadinessProbe) }),
+			func(a, b v1.Container) bool { return !compareProbes(a.ReadinessProbe, b.ReadinessProbe) }),
 		newCheck("new statefulset %s's %s (index %d) liveness probe does not match the current one",
-			func(a, b v1.Container) bool { return !reflect.DeepEqual(a.LivenessProbe, b.LivenessProbe) }),
+			func(a, b v1.Container) bool { return !compareProbes(a.LivenessProbe, b.LivenessProbe) }),
 		newCheck("new statefulset %s's %s (index %d) ports do not match the current one",
 			func(a, b v1.Container) bool { return !comparePorts(a.Ports, b.Ports) }),
 		newCheck("new statefulset %s's %s (index %d) resources do not match the current ones",
@@ -744,6 +746,43 @@ func (c *Cluster) compareContainers(description string, setA, setB []v1.Containe
 	}
 
 	return needsRollUpdate, reasons
+}
+
+// compareProbes ignores differences that only come from the defaults the API server fills in.
+func compareProbes(a, b *v1.Probe) bool {
+	return reflect.DeepEqual(probeWithDefaults(a), probeWithDefaults(b))
+}
+
+// probeWithDefaults returns a copy of the probe with the defaults of the Kubernetes API applied.
+func probeWithDefaults(probe *v1.Probe) *v1.Probe {
+	if probe == nil {
+		return nil
+	}
+	p := probe.DeepCopy()
+	if p.TimeoutSeconds == 0 {
+		p.TimeoutSeconds = 1
+	}
+	if p.PeriodSeconds == 0 {
+		p.PeriodSeconds = 10
+	}
+	if p.SuccessThreshold == 0 {
+		p.SuccessThreshold = 1
+	}
+	if p.FailureThreshold == 0 {
+		p.FailureThreshold = 3
+	}
+	if p.HTTPGet != nil {
+		if p.HTTPGet.Path == "" {
+			p.HTTPGet.Path = "/"
+		}
+		if p.HTTPGet.Scheme == "" {
+			p.HTTPGet.Scheme = v1.URISchemeHTTP
+		}
+	}
+	if p.GRPC != nil && p.GRPC.Service == nil {
+		p.GRPC.Service = new(string)
+	}
+	return p
 }
 
 func compareResources(a *v1.ResourceRequirements, b *v1.ResourceRequirements) bool {
@@ -1237,6 +1276,12 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 				updateFailed = true
 			}
 		}
+		if c.Spec.Monitoring != nil {
+			if err := c.addMonitoringPermissions(); err != nil {
+				c.logger.Errorf("could not add monitoring permissions: %v", err)
+				updateFailed = true
+			}
+		}
 	}
 
 	// Sync connection pooler. Before actually doing sync reset lookup
@@ -1249,13 +1294,6 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 		updateFailed = true
 	}
 
-	// Check if we need to call addMonitoringPermissions-func
-	if c.Spec.Monitoring != nil {
-		if err := c.addMonitoringPermissions(); err != nil {
-			c.logger.Errorf("could not add monitoring permissions: %v", err)
-			updateFailed = true
-		}
-	}
 	// Check if Monitoring-Secret needs to be removed
 	if newSpec.Spec.Monitoring == nil && oldSpec.Spec.Monitoring != nil {
 		if err := c.deleteMonitoringSecret(); err != nil {

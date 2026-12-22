@@ -53,6 +53,7 @@ const (
 	operatorPort                   = 8080
 	monitorPort                    = 9187
 	monitorUsername                = "cpo_exporter"
+	pgbackrestCloneConfigPath      = "/etc/pgbackrest/clone-conf.d"
 )
 
 type pgUser struct {
@@ -1438,7 +1439,10 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 		if c.OpConfig.EnableInitContainers != nil && !(*c.OpConfig.EnableInitContainers) {
 			c.logger.Warningf("initContainers specified but disabled in configuration - next statefulset creation would fail")
 		}
-		initContainers = spec.InitContainers
+		// copy them, because volume mounts are added below and the spec is used again for the next statefulset
+		for i := range spec.InitContainers {
+			initContainers = append(initContainers, *spec.InitContainers[i].DeepCopy())
+		}
 	}
 
 	// backward compatible check for InitContainers
@@ -1468,7 +1472,7 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 	if spec.TDE != nil && spec.TDE.Enable {
 		tdeOptions.Enabled = true
 		tdeOptions.KeyBits = strconv.Itoa(256)
-		ptr := c.Postgresql.Spec.TDE.Keybits
+		ptr := spec.TDE.Keybits
 		if ptr != nil {
 			val := *ptr
 			if val == 128 || val == 192 {
@@ -2174,7 +2178,7 @@ func (c *Cluster) generatePgbackrestCloneConfigVolumes(description *cpov1.CloneD
 	volumes := []cpov1.AdditionalVolume{
 		{
 			Name:      "pgbackrest-clone",
-			MountPath: "/etc/pgbackrest/clone-conf.d",
+			MountPath: pgbackrestCloneConfigPath,
 			VolumeSource: v1.VolumeSource{
 				Projected: &v1.ProjectedVolumeSource{
 					DefaultMode: &defaultMode,
@@ -2787,7 +2791,7 @@ func (c *Cluster) generateCloneEnvironment(description *cpov1.CloneDescription) 
 
 	if description.Pgbackrest != nil {
 		result = append(result, v1.EnvVar{Name: "CLONE_METHOD", Value: "CLONE_WITH_PGBACKREST"})
-		result = append(result, v1.EnvVar{Name: "CLONE_PGBACKREST_CONFIG", Value: "/etc/pgbackrest/clone-conf.d"})
+		result = append(result, v1.EnvVar{Name: "CLONE_PGBACKREST_CONFIG", Value: pgbackrestCloneConfigPath})
 		if description.EndTimestamp != "" {
 			result = append(result, v1.EnvVar{Name: "CLONE_TARGET_TIME", Value: description.EndTimestamp})
 		}
@@ -3461,7 +3465,7 @@ func (c *Cluster) generatePgbackrestCloneConfigmap(clone *cpov1.CloneDescription
 		repoConf(map[string]string{
 			"type":         "gcs",
 			"gcs-bucket":   repo.Resource,
-			"gcs-key":      fmt.Sprintf("/etc/pgbackrest/conf.d/%s", repo.Key),
+			"gcs-key":      fmt.Sprintf("%s/%s", pgbackrestCloneConfigPath, repo.Key),
 			"gcs-key-type": repo.KeyType,
 		})
 	case "azure":

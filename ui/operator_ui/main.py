@@ -802,6 +802,11 @@ def update_postgresql(namespace: str, cluster: str):
 
             spec["postgresql"]["version"] = postgresql["spec"]["postgresql"]["version"]
 
+    # only some fields of these sections can be edited, keep the others
+    for section in ('volume', 'postgresql'):
+        if section in spec:
+            spec[section] = {**(o['spec'].get(section) or {}), **spec[section]}
+
     o['spec'].update(spec)
 
     apply_postgresql(get_cluster(), namespace, cluster, o)

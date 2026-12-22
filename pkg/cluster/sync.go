@@ -310,6 +310,13 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) (err error) {
 		if err = c.syncPreparedDatabases(); err != nil {
 			c.logger.Errorf("could not sync prepared database: %v", err)
 		}
+
+		// create and update skip this step while the database is not ready for changes
+		if c.Spec.Monitoring != nil {
+			if err = c.addMonitoringPermissions(); err != nil {
+				c.logger.Errorf("could not add monitoring permissions: %v", err)
+			}
+		}
 	}
 
 	// if !(c.databaseAccessDisabled() || c.getNumberOfInstances(&newSpec.Spec) <= 0 || c.Spec.StandbyCluster != nil || c.restoreInProgress()) {

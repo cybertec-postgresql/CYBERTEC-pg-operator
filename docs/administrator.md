@@ -254,7 +254,7 @@ update of the pods because the UID is used as part of backup path to S3.
 The manifest [`operator-service-account-rbac.yaml`](https://github.com/cybertec-postgresql/cybertec-pg-operator/blob/master/manifests/operator-service-account-rbac.yaml)
 defines the service account, cluster roles and bindings needed for the operator
 to function under access control restrictions. The file also includes a cluster
-role `postgres-pod` with privileges for Patroni to watch and manage pods and
+role `cpo-pod` with privileges for Patroni to watch and manage pods and
 endpoints. To deploy the operator with this RBAC policies use:
 
 ```bash
@@ -268,7 +268,7 @@ kubectl create -f manifests/minimal-postgres-manifest.yaml
 
 For each namespace the operator watches it creates (or reads) a service account
 and role binding to be used by the Postgres Pods. The service account is bound
-to the `postgres-pod` cluster role. The name and definitions of these resources
+to the cluster role of the same name (`cpo-pod` in the manifests). The name and definitions of these resources
 can be [configured](reference/operator_parameters.md#kubernetes-resources).
 Note, that the operator performs **no** further syncing of namespaced service
 accounts and role bindings.

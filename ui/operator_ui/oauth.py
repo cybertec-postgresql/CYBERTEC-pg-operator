@@ -1,5 +1,6 @@
 import os
 
+from . import werkzeug_compat  # noqa: F401, must come before flask_oauthlib
 from flask_oauthlib.client import OAuthRemoteApp
 
 

@@ -34,6 +34,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -833,7 +834,7 @@ func compareEnv(a, b []v1.EnvVar) bool {
 					equal = compareSpiloConfiguration(enva.Value, envb.Value)
 				} else {
 					if enva.Value == "" && envb.Value == "" {
-						equal = reflect.DeepEqual(enva.ValueFrom, envb.ValueFrom)
+						equal = reflect.DeepEqual(envSourceWithDefaults(enva.ValueFrom), envSourceWithDefaults(envb.ValueFrom))
 					} else {
 						equal = (enva.Value == envb.Value)
 					}
@@ -848,6 +849,22 @@ func compareEnv(a, b []v1.EnvVar) bool {
 		}
 	}
 	return true
+}
+
+// envSourceWithDefaults returns a copy of the source with the defaults of the Kubernetes API applied.
+func envSourceWithDefaults(source *v1.EnvVarSource) *v1.EnvVarSource {
+	if source == nil {
+		return nil
+	}
+	s := source.DeepCopy()
+	if s.FieldRef != nil && s.FieldRef.APIVersion == "" {
+		s.FieldRef.APIVersion = "v1"
+	}
+	if s.ResourceFieldRef != nil {
+		// an unset divisor is stored as 0, and equal quantities may be written differently
+		s.ResourceFieldRef.Divisor = resource.MustParse(s.ResourceFieldRef.Divisor.String())
+	}
+	return s
 }
 
 func compareSpiloConfiguration(configa, configb string) bool {

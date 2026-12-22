@@ -8,10 +8,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util"
 )
 
 // The API server fills in the defaults of a probe, this must not look like a change of the manifest.
@@ -87,6 +89,41 @@ func TestInitContainersOfSpecAreNotChanged(t *testing.T) {
 		assert.Len(t, sts.Spec.Template.Spec.InitContainers[0].VolumeMounts, 1)
 	}
 	assert.Empty(t, c.Spec.InitContainers[0].VolumeMounts)
+}
+
+// The first statefulset did not contain the containers of the deprecated name, the next one did.
+func TestDeprecatedInitContainers(t *testing.T) {
+	c, _ := newRepoHostTestCluster("db", nil)
+	c.Spec.InitContainersOld = []v1.Container{{Name: "old", Image: "busybox"}}
+	for i := 0; i < 2; i++ {
+		sts, err := c.generateStatefulSet(&c.Spec)
+		require.NoError(t, err)
+		require.Len(t, sts.Spec.Template.Spec.InitContainers, 1)
+		assert.Equal(t, "old", sts.Spec.Template.Spec.InitContainers[0].Name)
+	}
+
+	c, _ = newRepoHostTestCluster("db", nil)
+	c.Spec.InitContainersOld = []v1.Container{{Name: "old", Image: "busybox"}}
+	c.OpConfig.EnableInitContainers = util.False()
+	_, err := c.createStatefulSet()
+	assert.ErrorContains(t, err, "disabled in configuration")
+}
+
+// The API server fills in apiVersion and divisor, which must not count as a change.
+func TestCompareEnvIgnoresAPIDefaults(t *testing.T) {
+	env := func(source v1.EnvVarSource) []v1.EnvVar { return []v1.EnvVar{{Name: "X", ValueFrom: &source}} }
+	field := func(version, path string) []v1.EnvVar {
+		return env(v1.EnvVarSource{FieldRef: &v1.ObjectFieldSelector{APIVersion: version, FieldPath: path}})
+	}
+	limit := func(divisor resource.Quantity) []v1.EnvVar {
+		return env(v1.EnvVarSource{ResourceFieldRef: &v1.ResourceFieldSelector{Resource: "limits.cpu", Divisor: divisor}})
+	}
+	spec := field("", "metadata.name")
+	assert.True(t, compareEnv(field("v1", "metadata.name"), spec))
+	assert.False(t, compareEnv(field("v1", "metadata.name"), field("", "metadata.namespace")))
+	assert.True(t, compareEnv(limit(resource.MustParse("0")), limit(resource.Quantity{})))
+	assert.False(t, compareEnv(limit(resource.MustParse("1m")), limit(resource.Quantity{})))
+	assert.Empty(t, spec[0].ValueFrom.FieldRef.APIVersion, "the compared values are not changed")
 }
 
 // Without instances there is no database in which monitoring can be set up.

@@ -1,36 +1,17 @@
-FROM registry.opensource.zalan.do/library/alpine-3.15:latest
-LABEL maintainer="Team ACID @ Zalando <team-acid@zalando.de>"
+FROM python:3.11-slim-bookworm
+LABEL maintainer="Opensource @ CYBERTEC <cpo-community@googlegroups.com>"
 
 EXPOSE 8081
 
-RUN \
-  apk add --no-cache \
-    alpine-sdk \
-    autoconf \
-    automake \
-    ca-certificates \
-    libffi-dev \
-    libtool \
-    python3 \
-    python3-dev \
-    zlib-dev \
-    && \
-  python3 -m ensurepip && \
-  rm -r /usr/lib/python*/ensurepip && \
-  pip3 install --upgrade \
-    gevent \
-    jq \
-    pip \
-    setuptools \
-    && \
-  rm -rf \
-    /root/.cache \
-    /tmp/* \
-    /var/cache/apk/*
-
 COPY requirements.txt /
 COPY start_server.sh /
-RUN pip3 install -r /requirements.txt
+
+# the compiler and headers are needed for packages without a binary wheel only
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y autoconf automake build-essential libtool \
+    && pip install --no-cache-dir -r /requirements.txt \
+    && apt-get purge -y --auto-remove autoconf automake build-essential libtool \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY operator_ui /operator_ui
 

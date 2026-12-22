@@ -1435,16 +1435,6 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 		return nil, fmt.Errorf("could not generate resource requirements: %v", err)
 	}
 
-	if spec.InitContainers != nil && len(spec.InitContainers) > 0 {
-		if c.OpConfig.EnableInitContainers != nil && !(*c.OpConfig.EnableInitContainers) {
-			c.logger.Warningf("initContainers specified but disabled in configuration - next statefulset creation would fail")
-		}
-		// copy them, because volume mounts are added below and the spec is used again for the next statefulset
-		for i := range spec.InitContainers {
-			initContainers = append(initContainers, *spec.InitContainers[i].DeepCopy())
-		}
-	}
-
 	// backward compatible check for InitContainers
 	if spec.InitContainersOld != nil {
 		msg := "manifest parameter init_containers is deprecated."
@@ -1453,6 +1443,16 @@ func (c *Cluster) generateStatefulSet(spec *cpov1.PostgresSpec) (*appsv1.Statefu
 			spec.InitContainers = spec.InitContainersOld
 		} else {
 			c.logger.Warningf("%s Only value from initContainers is used", msg)
+		}
+	}
+
+	if spec.InitContainers != nil && len(spec.InitContainers) > 0 {
+		if c.OpConfig.EnableInitContainers != nil && !(*c.OpConfig.EnableInitContainers) {
+			c.logger.Warningf("initContainers specified but disabled in configuration - next statefulset creation would fail")
+		}
+		// copy them, because volume mounts are added below and the spec is used again for the next statefulset
+		for i := range spec.InitContainers {
+			initContainers = append(initContainers, *spec.InitContainers[i].DeepCopy())
 		}
 	}
 

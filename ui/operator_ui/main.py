@@ -23,6 +23,7 @@ from flask import (
     session,
 )
 
+from . import werkzeug_compat  # noqa: F401, must come before flask_oauthlib
 from flask_oauthlib.client import OAuth
 from functools import wraps
 from gevent import sleep, spawn

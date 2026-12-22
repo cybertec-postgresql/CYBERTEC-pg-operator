@@ -277,7 +277,8 @@ configuration they are grouped under the `kubernetes` key.
   sufficient for the pods to start and for Patroni to access K8s endpoints;
   service account on its own lacks any such rights starting with K8s v1.8. If
   not explicitly defined by the user, a simple definition that binds the
-  account to the 'postgres-pod' [cluster role](https://github.com/cybertec-postgresql/cybertec-pg-operator/blob/master/manifests/operator-service-account-rbac.yaml#L198)
+  account to the [cluster role](https://github.com/cybertec-postgresql/cybertec-pg-operator/blob/master/manifests/operator-service-account-rbac.yaml)
+  with the name of the service account
   will be used. The default is empty.
 
 * **pod_terminate_grace_period**

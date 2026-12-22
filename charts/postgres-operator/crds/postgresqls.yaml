@@ -169,7 +169,6 @@ spec:
                             type: string
                         required:
                           - storage
-                          - resource
                     required:
                       - repo
               clusterPodsServiceAnnotations:
@@ -1049,7 +1048,6 @@ spec:
                           required:
                             - name
                             - storage
-                            - resource
                           type: object
                         minItems: 1
                         x-kubernetes-list-map-keys:

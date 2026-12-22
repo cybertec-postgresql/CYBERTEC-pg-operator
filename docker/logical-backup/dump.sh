@@ -47,7 +47,7 @@ function compress {
 function az_upload {
     PATH_TO_BACKUP=$LOGICAL_BACKUP_S3_BUCKET"/spilo/"$SCOPE$LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX"/logical_backups/"$(date +%s).sql.gz
 
-    az storage blob upload --file "$1" --account-name "$LOGICAL_BACKUP_AZURE_STORAGE_ACCOUNT_NAME" --account-key "$LOGICAL_BACKUP_AZURE_STORAGE_ACCOUNT_KEY" -c "$LOGICAL_BACKUP_AZURE_STORAGE_CONTAINER" -n "$PATH_TO_BACKUP"
+    az storage blob upload --file "$1" --account-name "$LOGICAL_BACKUP_AZURE_STORAGE_ACCOUNT_NAME" -c "$LOGICAL_BACKUP_AZURE_STORAGE_CONTAINER" -n "$PATH_TO_BACKUP"
 }
 
 function aws_delete_objects {
@@ -197,6 +197,11 @@ for search in "${search_strategy[@]}"; do
     fi
 
 done
+
+if [ "$LOGICAL_BACKUP_PROVIDER" == "az" ]; then
+    # az reads the key from the environment. Set before the trace below, which would write it to the log
+    export AZURE_STORAGE_KEY="$LOGICAL_BACKUP_AZURE_STORAGE_ACCOUNT_KEY"
+fi
 
 set -x
 if [ "$LOGICAL_BACKUP_PROVIDER" == "az" ]; then

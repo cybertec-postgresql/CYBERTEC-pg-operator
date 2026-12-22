@@ -9,9 +9,12 @@ On startup, the operator will try to register the necessary
 [CustomResourceDefinitions](https://kubernetes.io/docs/concepts/extend-kubernetes/api-extension/custom-resources/#customresourcedefinitions)
 `Postgresql` and `OperatorConfiguration`. The latter will only get created if
 the `POSTGRES_OPERATOR_CONFIGURATION_OBJECT` [environment variable](https://github.com/cybertec-postgresql/cybertec-pg-operator/blob/master/manifests/postgres-operator.yaml#L36)
-is set in the deployment yaml and is not empty. If the CRDs already exists they
-will only be patched. If you do not wish the operator to create or update the
-CRDs set `enable_crd_registration` config option to `false`.
+is set in the deployment yaml and is not empty, the configuration object does not
+exist and its CRD is missing; the operator then stops, because it needs the object
+to run. An existing `OperatorConfiguration` CRD is never changed: apply the
+manifest or the chart to update it. An existing `Postgresql` CRD is patched. If you
+do not wish the operator to create or update the `Postgresql` CRD set the
+`enable_crd_registration` config option to `false`.
 
 CRDs are defined with a `openAPIV3Schema` structural schema against which new
 manifests of [`postgresql`](https://github.com/cybertec-postgresql/cybertec-pg-operator/blob/master/manifests/postgresql.crd.yaml) or [`OperatorConfiguration`](https://github.com/cybertec-postgresql/cybertec-pg-operator/blob/master/manifests/operatorconfiguration.crd.yaml)

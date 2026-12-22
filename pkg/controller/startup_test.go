@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/teams"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/config"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/k8sutil"
 )
 
 func TestCreateOperatorCRD(t *testing.T) {
@@ -60,6 +62,45 @@ func TestCreateOperatorCRD(t *testing.T) {
 	require.Zero(t, countPatches())
 	require.NoError(t, c.createPostgresCRD(), "second start")
 	require.Equal(t, 1, countPatches())
+}
+
+// The CRD of the configuration has default values, which an update from the code would drop.
+func TestCreateMissingConfigurationCRD(t *testing.T) {
+	client := fakeapiext.NewSimpleClientset()
+	client.PrependReactor("create", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		crd := action.(k8stesting.CreateAction).GetObject().(*apiextv1.CustomResourceDefinition)
+		crd.Status.Conditions = []apiextv1.CustomResourceDefinitionCondition{{Type: apiextv1.Established, Status: apiextv1.ConditionTrue}}
+		return false, nil, nil
+	})
+	c := NewController(&spec.ControllerConfig{CRDReadyWaitInterval: time.Millisecond, CRDReadyWaitTimeout: time.Second}, "")
+	c.KubeClient.CustomResourceDefinitionsGetter = client.ApiextensionsV1()
+
+	require.NoError(t, c.createMissingConfigurationCRD())
+	crd, err := client.ApiextensionsV1().CustomResourceDefinitions().Get(context.Background(), cpov1.OperatorConfigCRDResourceName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "operatorconfiguration", crd.Spec.Names.Singular)
+	users := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["configuration"].Properties["users"]
+	require.JSONEq(t, `"postgres"`, string(users.Properties["super_username"].Default.Raw))
+
+	client.ClearActions()
+	require.NoError(t, c.createMissingConfigurationCRD(), "it exists")
+	for _, action := range client.Actions() {
+		require.Equal(t, "get", action.GetVerb())
+	}
+}
+
+func TestMissingConfigurationObjectIsRecognized(t *testing.T) {
+	c := NewController(&spec.ControllerConfig{}, "")
+	c.KubeClient.OperatorConfigurationsGetter = fakecpov1.NewSimpleClientset().CpoV1()
+	_, err := c.readOperatorConfigurationFromCRD("default", "config")
+	require.True(t, k8sutil.ResourceNotFound(err), "%v", err)
+}
+
+// The API server refuses a CRD whose singular name has capital letters.
+func TestCRDNamesAreLowercase(t *testing.T) {
+	for _, crd := range []*apiextv1.CustomResourceDefinition{cpov1.PostgresCRD(nil), cpov1.ConfigurationCRD(nil)} {
+		require.Equal(t, strings.ToLower(crd.Spec.Names.Singular), crd.Spec.Names.Singular)
+	}
 }
 
 func newRolesTestController(data map[string]string) *Controller {

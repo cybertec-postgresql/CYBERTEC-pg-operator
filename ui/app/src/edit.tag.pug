@@ -103,7 +103,7 @@ edit
         },
         error: (r, status, error) => {
           this.saveResult = false
-          this.saveMessage = r.responseJSON.error
+          this.saveMessage = (r.responseJSON && r.responseJSON.error) || error || 'The request failed'
           this.update()
           this.pollProgress()
         },

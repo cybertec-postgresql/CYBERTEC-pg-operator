@@ -2,6 +2,7 @@ package v1
 
 import (
 	"fmt"
+	"strings"
 
 	acidzalando "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util"
@@ -2543,7 +2544,7 @@ func buildCRD(name, kind, plural, list, short string,
 				Kind:       kind,
 				ListKind:   list,
 				Plural:     plural,
-				Singular:   kind,
+				Singular:   strings.ToLower(kind),
 				ShortNames: []string{short},
 				Categories: categories,
 			},

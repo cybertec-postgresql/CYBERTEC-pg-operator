@@ -19,7 +19,7 @@ func (c *Controller) readOperatorConfigurationFromCRD(configObjectNamespace, con
 	config, err := c.KubeClient.OperatorConfigurationsGetter.OperatorConfigurations(configObjectNamespace).Get(
 		context.TODO(), configObjectName, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("could not get operator configuration object %q: %v", configObjectName, err)
+		return nil, fmt.Errorf("could not get operator configuration object %q: %w", configObjectName, err)
 	}
 
 	return config, nil

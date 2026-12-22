@@ -11,7 +11,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 
+	"github.com/cybertec-postgresql/cybertec-pg-operator/manifests"
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/cluster"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
@@ -80,8 +82,12 @@ func (c *Controller) createOperatorCRD(desiredCrd *apiextv1.CustomResourceDefini
 		}
 	}
 
+	return c.waitForCRD(desiredCrd.Name)
+}
+
+func (c *Controller) waitForCRD(name string) error {
 	return wait.Poll(c.config.CRDReadyWaitInterval, c.config.CRDReadyWaitTimeout, func() (bool, error) {
-		c, err := c.KubeClient.CustomResourceDefinitions().Get(context.TODO(), desiredCrd.Name, metav1.GetOptions{})
+		c, err := c.KubeClient.CustomResourceDefinitions().Get(context.TODO(), name, metav1.GetOptions{})
 		if err != nil {
 			return false, err
 		}
@@ -107,8 +113,25 @@ func (c *Controller) createPostgresCRD() error {
 	return c.createOperatorCRD(cpov1.PostgresCRD(c.opConfig.CRDCategories))
 }
 
-func (c *Controller) createConfigurationCRD() error {
-	return c.createOperatorCRD(cpov1.ConfigurationCRD(c.opConfig.CRDCategories))
+// createMissingConfigurationCRD registers the CRD of the operator configuration as in the manifest, with the default
+// values. An existing one is not changed.
+func (c *Controller) createMissingConfigurationCRD() error {
+	crd := &apiextv1.CustomResourceDefinition{}
+	if err := k8syaml.Unmarshal(manifests.OperatorConfigurationCRD, crd); err != nil {
+		return fmt.Errorf("could not parse the manifest of the customResourceDefinition: %w", err)
+	}
+	_, err := c.KubeClient.CustomResourceDefinitions().Get(context.TODO(), crd.Name, metav1.GetOptions{})
+	if err == nil {
+		return nil
+	}
+	if !k8sutil.ResourceNotFound(err) {
+		return fmt.Errorf("could not get customResourceDefinition %q: %w", crd.Name, err)
+	}
+	if _, err := c.KubeClient.CustomResourceDefinitions().Create(context.TODO(), crd, metav1.CreateOptions{}); err != nil {
+		return fmt.Errorf("could not create customResourceDefinition %q: %w", crd.Name, err)
+	}
+	c.logger.Infof("customResourceDefinition %q has been registered, the configuration object can be created now", crd.Name)
+	return c.waitForCRD(crd.Name)
 }
 
 func readDecodedRole(s string) (*spec.PgUser, error) {

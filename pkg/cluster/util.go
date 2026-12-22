@@ -195,9 +195,21 @@ func (c *Cluster) logPDBChanges(old, new *policyv1.PodDisruptionBudget, isUpdate
 }
 
 func logNiceDiff(log *logrus.Entry, old, new interface{}) {
-	o, erro := json.MarshalIndent(old, "", "  ")
-	n, errn := json.MarshalIndent(new, "", "  ")
+	redactedOld, erro := util.RedactSecrets(old)
+	redactedNew, errn := util.RedactSecrets(new)
+	if erro != nil || errn != nil {
+		panic("could not marshal API objects, should not happen")
+	}
 
+	if reflect.DeepEqual(redactedOld, redactedNew) {
+		if !reflect.DeepEqual(old, new) {
+			log.Debug("the difference is not shown: only secret values or the notation differ")
+		}
+		return
+	}
+
+	o, erro := json.MarshalIndent(redactedOld, "", "  ")
+	n, errn := json.MarshalIndent(redactedNew, "", "  ")
 	if erro != nil || errn != nil {
 		panic("could not marshal API objects, should not happen")
 	}

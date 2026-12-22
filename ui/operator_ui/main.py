@@ -629,7 +629,7 @@ def update_postgresql(namespace: str, cluster: str):
     postgresql = request.get_json(force=True)
 
     teams = get_teams_for_user(session.get('user_name', ''))
-    logger.info(f'Changes to: {cluster} by {session.get("user_name", "local-user")}/{teams} {postgresql}')  # noqa
+    logger.info(f'Changes to: {namespace}/{cluster} by {session.get("user_name", "local-user")}/{teams}')  # noqa
 
     if SUPERUSER_TEAM and SUPERUSER_TEAM in teams:
         logger.info(f'Allowing edit due to membership in superuser team {SUPERUSER_TEAM}')  # noqa
@@ -913,7 +913,7 @@ def create_new_cluster():
         return wrong_namespace()
 
     teams = get_teams_for_user(session.get('user_name', ''))
-    logger.info(f'Create cluster by {session.get("user_name", "local-user")}/{teams} {postgresql}')  # noqa
+    logger.info(f'Create cluster {namespace}/{cluster_name} by {session.get("user_name", "local-user")}/{teams}')  # noqa
 
     if SUPERUSER_TEAM and SUPERUSER_TEAM in teams:
         logger.info(f'Allowing create due to membership in superuser team {SUPERUSER_TEAM}')  # noqa

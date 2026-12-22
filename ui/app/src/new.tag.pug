@@ -70,6 +70,11 @@ new
 
           h2 New cluster configuration
 
+          .alert.alert-danger(if='{ createMessage }')
+            b The cluster could not be created
+            |
+            | { createMessage }
+
           table.table
 
             tr(
@@ -797,6 +802,7 @@ new
       jsonPayload = JSON.stringify(yamlParser.load(this.getYAML()))
 
       this.creating = true
+      this.createMessage = ''
       this.update()
 
       jQuery.ajax({
@@ -814,7 +820,9 @@ new
           )
         },
         error: (r, status, error) => {
-          console.log('Create request failed')
+          this.creating = false
+          this.createMessage = (r.responseJSON && r.responseJSON.error) || error || 'The request failed'
+          this.update()
         },
         dataType: 'json'
       })

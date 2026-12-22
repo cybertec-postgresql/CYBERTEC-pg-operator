@@ -72,7 +72,7 @@ Variable names are underscore-separated words.
 Those are top-level keys, containing both leaf keys and groups.
 
 * **enable_crd_registration**
-  Instruct the operator to create/update the CRDs. If disabled the operator will rely on the CRDs being managed separately.
+  Instruct the operator to create/update the `Postgresql` CRD. If disabled the operator will rely on the CRD being managed separately. The CRD of the operator configuration is only created when it is missing and never updated.
   The default is `true`.
 
 * **enable_crd_validation**

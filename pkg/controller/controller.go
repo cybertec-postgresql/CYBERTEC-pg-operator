@@ -310,12 +310,14 @@ func (c *Controller) initController() {
 	c.controllerID = os.Getenv("CONTROLLER_ID")
 
 	if configObjectName := os.Getenv("POSTGRES_OPERATOR_CONFIGURATION_OBJECT"); configObjectName != "" {
-		if c.opConfig.EnableCRDRegistration != nil && *c.opConfig.EnableCRDRegistration {
-			if err := c.createConfigurationCRD(); err != nil {
-				c.logger.Fatalf("could not register Operator Configuration CustomResourceDefinition: %v", err)
-			}
-		}
 		if cfg, err := c.readOperatorConfigurationFromCRD(spec.GetOperatorNamespace(), configObjectName); err != nil {
+			if k8sutil.ResourceNotFound(err) {
+				// without the CRD the object can not be created. Whether to register CRDs is part of the object, so
+				// that only a missing CRD is created here
+				if crdErr := c.createMissingConfigurationCRD(); crdErr != nil {
+					c.logger.Errorf("could not register Operator Configuration CustomResourceDefinition: %v", crdErr)
+				}
+			}
 			c.logger.Fatalf("unable to read operator configuration: %v", err)
 		} else {
 			c.opConfig = c.importConfigurationFromCRD(&cfg.Configuration)

@@ -3300,15 +3300,21 @@ func (c *Cluster) generatePgbackrestConfigmap() (*v1.ConfigMap, error) {
 		repos := c.Postgresql.Spec.Backup.Pgbackrest.Repos
 
 		if len(repos) >= 1 {
+			// tls-server-* options may only be set once per config file,
+			// so write them a single time no matter how many pvc repos exist.
+			tlsServerWritten := false
 			for i, repo := range repos {
 				switch repo.Storage {
 				case "pvc":
 					c.logger.Debugf("DEBUG_OUTPUT %s %s", c.clusterName().Name, c.Namespace)
-					config += "\ntls-server-address=*"
-					config += "\ntls-server-ca-file = /etc/pgbackrest/certs/pgbackrest.ca-roots"
-					config += "\ntls-server-cert-file = /etc/pgbackrest/certs/pgbackrest-client.crt"
-					config += "\ntls-server-key-file = /etc/pgbackrest/certs/pgbackrest-client.key"
-					config += "\ntls-server-auth = " + c.clientCommonName() + "=*"
+					if !tlsServerWritten {
+						config += "\ntls-server-address=*"
+						config += "\ntls-server-ca-file = /etc/pgbackrest/certs/pgbackrest.ca-roots"
+						config += "\ntls-server-cert-file = /etc/pgbackrest/certs/pgbackrest-client.crt"
+						config += "\ntls-server-key-file = /etc/pgbackrest/certs/pgbackrest-client.key"
+						config += "\ntls-server-auth = " + c.clientCommonName() + "=*"
+						tlsServerWritten = true
+					}
 					config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-host = " + c.clusterName().Name + "-pgbackrest-repo-host-0." + c.serviceName(ClusterPods) + "." + c.Namespace + ".svc." + c.OpConfig.ClusterDomain
 					config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-host-ca-file = /etc/pgbackrest/certs/pgbackrest.ca-roots"
 					config += "\nrepo" + fmt.Sprintf("%d", i+1) + "-host-cert-file = /etc/pgbackrest/certs/pgbackrest-client.crt"

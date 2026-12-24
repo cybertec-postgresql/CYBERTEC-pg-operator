@@ -37,6 +37,14 @@ conditions of previous steps.
 */
 func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 	/*
+		Step 0: Make sure the statefulset is known. After an operator restart c.Statefulset is nil until the first
+		statefulset sync succeeds, and the restore steps below depend on it.
+	*/
+	if err := c.loadStatefulSetIfMissing(); err != nil {
+		return err
+	}
+
+	/*
 		Step 1: Prepare for restore by recording current spec state and marking the restore as in progress.
 
 		To avoid restoring to multiple different backups or any other such issues a restore specification
@@ -145,6 +153,19 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 	c.Postgresql = *spec
 	c.logger.Infof("Restore successfully completed")
 
+	return nil
+}
+
+// loadStatefulSetIfMissing fetches the cluster statefulset from the API when it is not cached in the cluster object.
+func (c *Cluster) loadStatefulSetIfMissing() error {
+	if c.Statefulset != nil {
+		return nil
+	}
+	sts, err := c.KubeClient.StatefulSets(c.Namespace).Get(context.TODO(), c.statefulSetName(), metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("could not load statefulset %q for restore: %v", c.statefulSetName(), err)
+	}
+	c.Statefulset = sts
 	return nil
 }
 

@@ -1,12 +1,20 @@
 package teams
 
 import (
+	"sync"
+
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util"
 )
 
 // PostgresTeamMap is the operator's internal representation of all PostgresTeam CRDs
 type PostgresTeamMap map[string]postgresTeamMembership
+
+// postgresTeamMapMu guards every PostgresTeamMap variable. Load builds a new map
+// and publishes it under the write lock, and readers copy the map header under
+// the read lock. A published map is never modified afterwards, so readers can
+// use their copy without holding the lock.
+var postgresTeamMapMu sync.RWMutex
 
 type postgresTeamMembership struct {
 	AdditionalSuperuserTeams []string
@@ -56,6 +64,13 @@ func fetchTeams(teamset *map[string]struct{}, set teamHashSet) {
 	}
 }
 
+// snapshot returns a copy of the map header taken under the read lock
+func (ptm *PostgresTeamMap) snapshot() PostgresTeamMap {
+	postgresTeamMapMu.RLock()
+	defer postgresTeamMapMu.RUnlock()
+	return *ptm
+}
+
 func (ptm *PostgresTeamMap) fetchAdditionalTeams(team string, superuserTeams bool, transitive bool, exclude []string) []string {
 
 	var teams []string
@@ -65,6 +80,8 @@ func (ptm *PostgresTeamMap) fetchAdditionalTeams(team string, superuserTeams boo
 	} else {
 		teams = (*ptm)[team].AdditionalTeams
 	}
+	// copy the slice so that appending below never writes into the shared map
+	teams = append([]string(nil), teams...)
 	if transitive {
 		for _, additionalTeam := range teams {
 			if !(util.SliceContains(exclude, additionalTeam)) {
@@ -91,18 +108,26 @@ func (ptm *PostgresTeamMap) fetchAdditionalTeams(team string, superuserTeams boo
 
 // GetAdditionalTeams function to retrieve list of additional teams
 func (ptm *PostgresTeamMap) GetAdditionalTeams(team string, transitive bool) []string {
-	return ptm.fetchAdditionalTeams(team, false, transitive, []string{team})
+	snap := ptm.snapshot()
+	return snap.fetchAdditionalTeams(team, false, transitive, []string{team})
 }
 
 // GetAdditionalSuperuserTeams function to retrieve list of additional superuser teams
 func (ptm *PostgresTeamMap) GetAdditionalSuperuserTeams(team string, transitive bool) []string {
-	return ptm.fetchAdditionalTeams(team, true, transitive, []string{team})
+	snap := ptm.snapshot()
+	return snap.fetchAdditionalTeams(team, true, transitive, []string{team})
+}
+
+// GetAdditionalMembers function to retrieve list of additional members of a team
+func (ptm *PostgresTeamMap) GetAdditionalMembers(team string) []string {
+	snap := ptm.snapshot()
+	return append([]string(nil), snap[team].AdditionalMembers...)
 }
 
 // Load function to import data from PostgresTeam CRD
 func (ptm *PostgresTeamMap) Load(pgTeams *cpov1.PostgresTeamList) {
-	// reset the team map
-	*ptm = make(PostgresTeamMap, 0)
+	// build the new map before taking the lock, so readers are blocked only for the swap
+	newMap := make(PostgresTeamMap, 0)
 
 	superuserTeamSet := teamHashSet{}
 	teamSet := teamHashSet{}
@@ -119,10 +144,15 @@ func (ptm *PostgresTeamMap) Load(pgTeams *cpov1.PostgresTeamList) {
 	fetchTeams(&teamIDs, teamMemberSet)
 
 	for teamID := range teamIDs {
-		(*ptm)[teamID] = postgresTeamMembership{
+		newMap[teamID] = postgresTeamMembership{
 			AdditionalSuperuserTeams: util.CoalesceStrArr(superuserTeamSet.toMap()[teamID], []string{}),
 			AdditionalTeams:          util.CoalesceStrArr(teamSet.toMap()[teamID], []string{}),
 			AdditionalMembers:        util.CoalesceStrArr(teamMemberSet.toMap()[teamID], []string{}),
 		}
 	}
+
+	// publish the new map
+	postgresTeamMapMu.Lock()
+	defer postgresTeamMapMu.Unlock()
+	*ptm = newMap
 }

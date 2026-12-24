@@ -1,6 +1,7 @@
 package teams
 
 import (
+	"sync"
 	"testing"
 
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
@@ -209,4 +210,61 @@ func TestGetAdditionalSuperuserTeams(t *testing.T) {
 			t.Errorf("%s: %v: expected additional teams %#v, got %#v", tt.name, tt.error, tt.teams, additionalTeams)
 		}
 	}
+}
+
+// TestPostgresTeamMapConcurrentLoadAndRead checks that Load can run while cluster
+// workers read the map, without a data race or a partially filled map being seen.
+func TestPostgresTeamMapConcurrentLoadAndRead(t *testing.T) {
+	emptyList := cpov1.PostgresTeamList{}
+	expectedTeams := []string{"teamC", "teamD"}
+	expectedSuperuserTeams := []string{"teamB", "team24x7"}
+	expectedMembers := []string{"drno"}
+
+	postgresTeamMap := PostgresTeamMap{}
+	postgresTeamMap.Load(&pgTeamList)
+
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+
+	// writer alternates between the full CRD list and an empty one
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			if i%2 == 0 {
+				postgresTeamMap.Load(&pgTeamList)
+			} else {
+				postgresTeamMap.Load(&emptyList)
+			}
+		}
+	}()
+
+	// readers must see either the full result or an empty one, never a partial map
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if teams := postgresTeamMap.GetAdditionalTeams("teamA", false); len(teams) != 0 && !util.IsEqualIgnoreOrder(teams, expectedTeams) {
+					t.Errorf("GetAdditionalTeams returned partial result %#v", teams)
+					return
+				}
+				if teams := postgresTeamMap.GetAdditionalSuperuserTeams("teamA", false); len(teams) != 0 && !util.IsEqualIgnoreOrder(teams, expectedSuperuserTeams) {
+					t.Errorf("GetAdditionalSuperuserTeams returned partial result %#v", teams)
+					return
+				}
+				if members := postgresTeamMap.GetAdditionalMembers("teamB"); len(members) != 0 && !util.IsEqualIgnoreOrder(members, expectedMembers) {
+					t.Errorf("GetAdditionalMembers returned partial result %#v", members)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

@@ -279,14 +279,8 @@ func (c *Cluster) getTeamMembers(teamID string) ([]string, error) {
 
 	if c.OpConfig.EnablePostgresTeamCRD && c.Config.PgTeamMap != nil {
 		c.logger.Debugf("fetching possible additional team members for team %q", teamID)
-		additionalMembers := []string{}
-
-		for team, membership := range *c.Config.PgTeamMap {
-			if team == teamID {
-				additionalMembers = membership.AdditionalMembers
-				c.logger.Debugf("found %d additional members for team %q", len(additionalMembers), teamID)
-			}
-		}
+		additionalMembers := c.Config.PgTeamMap.GetAdditionalMembers(teamID)
+		c.logger.Debugf("found %d additional members for team %q", len(additionalMembers), teamID)
 
 		members = append(members, additionalMembers...)
 	}

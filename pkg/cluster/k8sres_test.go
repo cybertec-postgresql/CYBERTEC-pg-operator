@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"testing"
@@ -3236,4 +3237,45 @@ func TestCapabilitiesRemainCanonicalAfterAPIRoundTrip(t *testing.T) {
 			t.Fatalf("capabilities changed after API serialization: %#v -> %#v", want, persisted)
 		}
 	}
+}
+
+func TestGeneratePgbackrestConfigmapPvcTLSWrittenOnce(t *testing.T) {
+	cluster := New(
+		Config{
+			OpConfig: config.Config{},
+		},
+		k8sutil.KubernetesClient{},
+		cpov1.Postgresql{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "test-cluster",
+				Namespace: "default",
+			},
+			Spec: cpov1.PostgresSpec{
+				Backup: &cpov1.Backup{
+					Pgbackrest: &cpov1.Pgbackrest{
+						Repos: []cpov1.Repo{
+							{Name: "repo1", Storage: "pvc"},
+							{Name: "repo2", Storage: "pvc"},
+						},
+					},
+				},
+			},
+		},
+		logger,
+		eventRecorder,
+	)
+
+	cm, err := cluster.generatePgbackrestConfigmap()
+	assert.NoError(t, err)
+	conf := cm.Data["pgbackrest_instance.conf"]
+
+	// tls-server-* options must be written exactly once, even with two pvc repos
+	for _, key := range []string{"tls-server-address", "tls-server-ca-file", "tls-server-cert-file", "tls-server-key-file", "tls-server-auth"} {
+		count := strings.Count(conf, "\n"+key+" ") + strings.Count(conf, "\n"+key+"=")
+		assert.Equal(t, 1, count, "option %s must be set once", key)
+	}
+
+	// both repos still get their own repo-host entries
+	assert.Contains(t, conf, "\nrepo1-host = ")
+	assert.Contains(t, conf, "\nrepo2-host = ")
 }

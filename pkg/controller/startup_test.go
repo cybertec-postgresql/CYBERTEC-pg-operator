@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,13 +18,17 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/cybertec-postgresql/cybertec-pg-operator/manifests"
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/generated/clientset/versioned"
 	fakecpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/generated/clientset/versioned/fake"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
-	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/teams"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/config"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util/k8sutil"
 )
@@ -148,6 +155,92 @@ func TestInfrastructureRolesOfTheOperatorConfiguration(t *testing.T) {
 	require.Equal(t, []*config.InfrastructureRole{&want}, roles)
 }
 
+// The keys are those of the CRD, the client compares them case-sensitively.
+func TestInfrastructureRolesFromTheResource(t *testing.T) {
+	t.Setenv("OPERATOR_NAMESPACE", "default")
+	fromCRD := &cpov1.OperatorConfigurationData{}
+	require.NoError(t, utiljson.Unmarshal([]byte(`{"kubernetes":{"infrastructure_roles_secrets":[{"secretname":"roles",
+		"userkey":"user","passwordkey":"password","rolekey":"inrole","defaultuservalue":"u","defaultrolevalue":"r",
+		"details":"d","template":true}]}}`), fromCRD))
+	roles := newQueueTestController().importConfigurationFromCRD(fromCRD).InfrastructureRoles
+	require.Equal(t, []*config.InfrastructureRole{{
+		SecretName: spec.NamespacedName{Namespace: "default", Name: "roles"},
+		UserKey:    "user", PasswordKey: "password", RoleKey: "inrole",
+		DefaultUserValue: "u", DefaultRoleValue: "r", Details: "d", Template: true,
+	}}, roles)
+}
+
+func TestInfrastructureRoleMembershipAndDetails(t *testing.T) {
+	details := "inrole: [admin]\nuser_flags: [createdb]\ndb_parameters: {log_statement: all}"
+	for name, tt := range map[string]struct {
+		change func(*config.InfrastructureRole)
+		data   map[string]string
+		want   spec.PgUser
+	}{
+		"no role":      {func(*config.InfrastructureRole) {}, nil, spec.PgUser{}},
+		"empty role":   {func(r *config.InfrastructureRole) { r.RoleKey = "inrole" }, map[string]string{"inrole": ""}, spec.PgUser{}},
+		"default role": {func(r *config.InfrastructureRole) { r.DefaultRoleValue = "x" }, nil, spec.PgUser{MemberOf: []string{"x"}}},
+		"details": {func(r *config.InfrastructureRole) { r.Details, r.DefaultRoleValue = "d", "x" }, map[string]string{"d": details},
+			spec.PgUser{MemberOf: []string{"admin"}, Flags: []string{"createdb"}, Parameters: map[string]string{"log_statement": "all"}}},
+		"details and role": {func(r *config.InfrastructureRole) { r.Details, r.RoleKey = "d", "inrole" }, map[string]string{"d": details, "inrole": "y"},
+			spec.PgUser{MemberOf: []string{"admin", "y"}, Flags: []string{"createdb"}, Parameters: map[string]string{"log_statement": "all"}}},
+		"empty details":   {func(r *config.InfrastructureRole) { r.Details = "d" }, map[string]string{"d": ""}, spec.PgUser{}},
+		"missing details": {func(r *config.InfrastructureRole) { r.Details = "d" }, nil, spec.PgUser{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			role := config.InfrastructureRole{SecretName: spec.NamespacedName{Namespace: "default", Name: "roles"}, UserKey: "user", PasswordKey: "password"}
+			tt.change(&role)
+			data := map[string]string{"user": "monitor", "password": "secret"}
+			for key, value := range tt.data {
+				data[key] = value
+			}
+			roles, err := newRolesTestController(data).getInfrastructureRole(&role)
+			require.NoError(t, err)
+			tt.want.Name, tt.want.Password, tt.want.Origin = "monitor", "secret", spec.RoleOriginInfrastructure
+			require.Equal(t, []spec.PgUser{tt.want}, roles)
+		})
+	}
+}
+
+func TestDeletedPostgresTeamIsRevoked(t *testing.T) {
+	deleted := make(chan struct{})
+	team := `{"apiVersion":"cpo.opensource.cybertec.at/v1","kind":"PostgresTeam","metadata":{"namespace":"ns","name":"t","resourceVersion":"1"},` +
+		`"spec":{"additionalTeams":{"a":["b"]}}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("watch") != "" {
+			w.(http.Flusher).Flush()
+			select {
+			case <-deleted:
+				fmt.Fprintf(w, `{"type":"DELETED","object":%s}`, team)
+			case <-r.Context().Done():
+			}
+			return
+		}
+		items := team
+		select {
+		case <-deleted:
+			items = ""
+		default:
+		}
+		fmt.Fprintf(w, `{"apiVersion":"cpo.opensource.cybertec.at/v1","kind":"PostgresTeamList","metadata":{"resourceVersion":"1"},"items":[%s]}`, items)
+	}))
+	defer server.Close()
+
+	c := newQueueTestController()
+	c.KubeClient.CpoV1ClientSet = versioned.NewForConfigOrDie(&rest.Config{Host: server.URL})
+	c.KubeClient.PostgresTeamsGetter = c.KubeClient.CpoV1ClientSet.CpoV1()
+	c.opConfig.EnablePostgresTeamCRD = true
+	c.initSharedInformers()
+	stop := make(chan struct{})
+	defer close(stop)
+	go c.postgresTeamInformer.Run(stop)
+	teams := func() []string { return c.pgTeamMap.Get().GetAdditionalTeams("a", false) }
+	require.Eventually(t, func() bool { return len(teams()) == 1 }, 5*time.Second, time.Millisecond)
+	close(deleted)
+	require.Eventually(t, func() bool { return len(teams()) == 0 }, 5*time.Second, time.Millisecond)
+}
+
 func TestFailedListKeepsThePostgresTeams(t *testing.T) {
 	client := fakecpov1.NewSimpleClientset(&cpov1.PostgresTeam{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "t"},
@@ -155,16 +248,33 @@ func TestFailedListKeepsThePostgresTeams(t *testing.T) {
 	})
 	c := NewController(&spec.ControllerConfig{}, "")
 	c.KubeClient.PostgresTeamsGetter = client.CpoV1()
-	c.pgTeamMap = teams.PostgresTeamMap{}
 	c.loadPostgresTeams()
-	require.Equal(t, []string{"b"}, c.pgTeamMap.GetAdditionalTeams("a", false))
+	require.Equal(t, []string{"b"}, c.pgTeamMap.Get().GetAdditionalTeams("a", false))
 
 	client.PrependReactor("list", "postgresteams", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("not now")
 	})
 	c.loadPostgresTeams()
-	require.Equal(t, []string{"b"}, c.pgTeamMap.GetAdditionalTeams("a", false))
+	require.Equal(t, []string{"b"}, c.pgTeamMap.Get().GetAdditionalTeams("a", false))
 
 	_, err := client.CpoV1().PostgresTeams("ns").List(context.TODO(), metav1.ListOptions{})
 	require.Error(t, err)
+}
+
+// The manifest and the fallback of the operator have to use the image of the CRD.
+func TestDefaultImageIsTheOneOfTheCRD(t *testing.T) {
+	crd := &apiextv1.CustomResourceDefinition{}
+	require.NoError(t, yaml.Unmarshal(manifests.OperatorConfigurationCRD, crd))
+	property := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["configuration"].Properties["docker_image"]
+	var image string
+	require.NoError(t, utiljson.Unmarshal(property.Default.Raw, &image))
+	require.NotEmpty(t, image)
+	require.Equal(t, image, newQueueTestController().importConfigurationFromCRD(&cpov1.OperatorConfigurationData{}).DockerImage)
+
+	content, err := os.ReadFile("../../manifests/postgresql-operator-default-configuration.yaml")
+	require.NoError(t, err)
+	defaults := &cpov1.OperatorConfiguration{}
+	t.Setenv("OPERATOR_NAMESPACE", "default")
+	require.NoError(t, yaml.Unmarshal(content, defaults))
+	require.Equal(t, image, defaults.Configuration.DockerImage)
 }

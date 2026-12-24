@@ -30,6 +30,8 @@ CERT=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
 
 LOGICAL_BACKUP_PROVIDER=${LOGICAL_BACKUP_PROVIDER:="s3"}
 LOGICAL_BACKUP_S3_RETENTION_TIME=${LOGICAL_BACKUP_S3_RETENTION_TIME:=""}
+# jobs of an older operator do not set it
+POD_ROLE_LABEL=${POD_ROLE_LABEL:-"member.cpo.opensource.cybertec.at/role"}
 
 function estimate_size {
     "$PG_BIN"/psql -tqAc "${ALL_DB_SIZE_QUERY}"
@@ -173,15 +175,15 @@ declare -a search_strategy=(
 )
 
 function list_all_replica_pods_current_node {
-    get_pods "labelSelector=${CLUSTER_NAME_LABEL}%3D${SCOPE},member.cpo.opensource.cybertec.at/role%3Dreplica&fieldSelector=spec.nodeName%3D${CURRENT_NODENAME}" | tee | head -n 1
+    get_pods "labelSelector=${CLUSTER_NAME_LABEL}%3D${SCOPE},${POD_ROLE_LABEL}%3Dreplica&fieldSelector=spec.nodeName%3D${CURRENT_NODENAME}" | tee | head -n 1
 }
 
 function list_all_replica_pods_any_node {
-    get_pods "labelSelector=${CLUSTER_NAME_LABEL}%3D${SCOPE},member.cpo.opensource.cybertec.at/role%3Dreplica" | tee | head -n 1
+    get_pods "labelSelector=${CLUSTER_NAME_LABEL}%3D${SCOPE},${POD_ROLE_LABEL}%3Dreplica" | tee | head -n 1
 }
 
 function get_master_pod {
-    get_pods "labelSelector=${CLUSTER_NAME_LABEL}%3D${SCOPE},member.cpo.opensource.cybertec.at/role%3Dmaster" | tee | head -n 1
+    get_pods "labelSelector=${CLUSTER_NAME_LABEL}%3D${SCOPE},${POD_ROLE_LABEL}%3Dmaster" | tee | head -n 1
 }
 
 CURRENT_NODENAME=$(get_current_pod | jq .items[].spec.nodeName --raw-output)

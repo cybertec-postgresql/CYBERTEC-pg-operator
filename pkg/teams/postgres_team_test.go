@@ -1,6 +1,7 @@
 package teams
 
 import (
+	"sync"
 	"testing"
 
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
@@ -209,4 +210,34 @@ func TestGetAdditionalSuperuserTeams(t *testing.T) {
 			t.Errorf("%s: %v: expected additional teams %#v, got %#v", tt.name, tt.error, tt.teams, additionalTeams)
 		}
 	}
+}
+
+// The race detector and the check of the runtime report unprotected access.
+func TestPostgresTeamsAreReplacedWhileTheyAreRead(t *testing.T) {
+	teams := &PostgresTeams{}
+	if got := teams.Get().GetAdditionalTeams("teamA", true); len(got) != 0 {
+		t.Errorf("unexpected teams before the first load: %v", got)
+	}
+	teams.Load(&pgTeamList)
+	want := teams.Get().GetAdditionalTeams("teamA", true)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 500; j++ {
+				got := teams.Get().GetAdditionalTeams("teamA", true)
+				if !util.IsEqualIgnoreOrder(got, want) {
+					t.Errorf("expected %v, got %v", want, got)
+					return
+				}
+				_ = append(got, "x") // like the callers do
+			}
+		}()
+	}
+	for j := 0; j < 500; j++ {
+		teams.Load(&pgTeamList)
+	}
+	wg.Wait()
 }

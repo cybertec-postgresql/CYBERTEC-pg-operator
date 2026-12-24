@@ -302,3 +302,27 @@ func TestGetConfigWithoutParameters(t *testing.T) {
 		ctrl.Finish()
 	}
 }
+
+func TestGetStandbyClusterParameters(t *testing.T) {
+	for _, tt := range []struct {
+		body    string
+		want    map[string]interface{}
+		wantErr bool
+	}{
+		{`{"ttl":30,"standby_cluster":{"host":"h","port":5432}}`, map[string]interface{}{"host": "h", "port": 5432.0}, false},
+		{`{"ttl":30}`, nil, false},
+		{`{"ttl":30,"standby_cluster":null}`, nil, false},
+		{`{}`, nil, true},
+		{`x`, nil, true},
+	} {
+		ctrl := gomock.NewController(t)
+		client := mocks.NewMockHTTPClient(ctrl)
+		client.EXPECT().Get("http://192.168.100.1:8008/config").Return(
+			&http.Response{StatusCode: 200, Body: ioutil.NopCloser(bytes.NewReader([]byte(tt.body)))}, nil)
+		got, err := New(logger, client).GetStandbyClusterParameters(newMockPod("192.168.100.1"))
+		if (err != nil) != tt.wantErr || !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: got %v, %v", tt.body, got, err)
+		}
+		ctrl.Finish()
+	}
+}

@@ -466,7 +466,7 @@ key, operator, value, effect and tolerationSeconds |
 
 | Name                           | Type    | required  | Description        |
 | ------------------------------ |:-------:| ---------:| ------------------:|
-| restore                        | boolean | false     | A restore is ignored as long as this option is set to true. |
+| restore                        | boolean | false     | A restore is ignored as long as this option is set to true. The operator logs a warning and does not record the request as completed: it starts when the option is removed, unless `restore.id` is changed back or removed before. A restore that has already started is finished. |
 
 {{< back >}}
 

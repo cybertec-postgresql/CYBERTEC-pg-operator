@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -100,6 +102,8 @@ func TestQueuedUpdatesAreAChain(t *testing.T) {
 func TestSyncUsesTheLatestSpec(t *testing.T) {
 	c := newQueueTestController()
 	queued := postgresqlVersion(2)
+	client := fakecpov1.NewSimpleClientset(postgresqlVersion(2))
+	c.KubeClient.PostgresqlsGetter = client.CpoV1()
 	require.EqualValues(t, 2, c.latestSpec(queued).Generation, "unknown to the informer")
 
 	store := func(change func(*cpov1.Postgresql)) {
@@ -126,6 +130,34 @@ func TestSyncUsesTheLatestSpec(t *testing.T) {
 	}
 }
 
+func TestSyncOfADeletedClusterIsSkipped(t *testing.T) {
+	for _, state := range []string{"deleted", "created again", "unknown"} {
+		t.Run(state, func(t *testing.T) {
+			c := newQueueTestController()
+			client := fakecpov1.NewSimpleClientset()
+			c.KubeClient.PostgresqlsGetter = client.CpoV1()
+			switch state {
+			case "created again":
+				again := postgresqlVersion(1)
+				again.UID = "other"
+				_, err := client.CpoV1().Postgresqls("ns").Create(context.TODO(), again, metav1.CreateOptions{})
+				require.NoError(t, err)
+				require.NoError(t, c.postgresqlInformer.GetStore().Add(again))
+			case "unknown":
+				client.PrependReactor("get", "postgresqls", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, errors.New("not now")
+				})
+				require.NotNil(t, c.latestSpec(postgresqlVersion(2)))
+				return
+			}
+			for _, event := range []EventType{EventSync, EventRepair} {
+				c.processEvent(ClusterEvent{EventType: event, NewSpec: postgresqlVersion(2)})
+			}
+			require.Empty(t, c.clusters)
+		})
+	}
+}
+
 func TestDeletionMissedByTheWatch(t *testing.T) {
 	c := newQueueTestController()
 	c.postgresqlUpdate(postgresqlVersion(1), postgresqlVersion(2))
@@ -141,6 +173,7 @@ func TestDeletionMissedByTheWatch(t *testing.T) {
 
 func TestRepairOfAnUnknownCluster(t *testing.T) {
 	c := newQueueTestController()
+	c.KubeClient.PostgresqlsGetter = fakecpov1.NewSimpleClientset(postgresqlVersion(1)).CpoV1()
 	c.processEvent(ClusterEvent{EventType: EventRepair, NewSpec: postgresqlVersion(1)})
 	require.Empty(t, c.clusters)
 }

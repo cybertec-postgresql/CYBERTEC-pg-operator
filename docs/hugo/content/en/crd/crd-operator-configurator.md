@@ -64,7 +64,7 @@ weight: 332
 | container_readonly_root_filesystem            | boolean       | `false`     | Enables ReadOnlyRootFilesystem in the SecurityContext of the pods |
 | enable_cross_namespace_secret                 | boolean       | `false`     | Enables the storage of secrets in another namespace, provided that it is activated. The namespace is defined in the cluster manifest. |
 | enable_init_containers                        | boolean       | `true`      | Allows the definition of init containers in the cluster manifest |
-| enable_persistent_volume_claim_deletion       | boolean       | `true`      | Volume claims and secrets are deleted together with the cluster. Set to `false` to keep both. |
+| enable_persistent_volume_claim_deletion       | boolean       | `true`      | Volume claims and secrets are deleted together with the cluster, and the claims of the repo host when the last `pvc` repository is removed from the cluster. Set to `false` to keep them. |
 | enable_pod_antiaffinity                       | boolean       | `true`      | The pod anti-affinity rules are applied when activated. |
 | enable_pod_disruption_budget                  | boolean       | `true`      | Pod Disruption Budgets (PDB) are generated for clusters when activated. |
 | enable_readiness_probe                        | boolean       | `true`      | Operator adds readiness probe for resources when enabled |

@@ -322,7 +322,13 @@ type Restore struct {
 }
 
 type Configuration struct {
-	Secret string `json:"secret"`
+	Secret     string     `json:"secret"`
+	Protection Protection `json:"protection"`
+}
+
+// Protection of a backup configuration, not used for clones
+type Protection struct {
+	Restore bool `json:"restore"` // ignore requests to restore the cluster in place
 }
 
 type TDE struct {

@@ -2,4 +2,4 @@ Database cluster object has been created and the operator should start initializ
 
 To wait for the initialization to complete you can issue the following command:
 
-  kubectl wait --for=jsonpath='.status.PostgresClusterStatus'=Running -n {{ .Release.Namespace }} pg/{{ .Release.Name }} --timeout=1h
+  kubectl wait --for=jsonpath='.status.PostgresClusterStatus'=Running -n {{ .Release.Namespace }} pg/{{ .Values.clusterName | default .Release.Name }} --timeout=1h

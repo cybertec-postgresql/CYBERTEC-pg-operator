@@ -197,6 +197,10 @@ func (c *Controller) processEvent(event ClusterEvent) {
 
 	if event.EventType == EventSync || event.EventType == EventRepair {
 		event.NewSpec = c.latestSpec(event.NewSpec)
+		if event.NewSpec == nil {
+			lg.Infof("%s event is skipped, the resource no longer exists", event.EventType)
+			return
+		}
 	}
 
 	if event.EventType == EventRepair {
@@ -408,17 +412,32 @@ func (c *Controller) queuedUpdate(event ClusterEvent) (ClusterEvent, bool) {
 }
 
 // latestSpec returns the resource as the informer knows it, unless the given one is newer. A sync or repair may wait in
-// the queue behind an update that is newer than the resource of the sync, or start with an outdated list.
+// the queue behind an update that is newer than the resource of the sync, or start with an outdated list. The result is
+// nil if the resource was deleted meanwhile, also if there is a new one with the same name, which has its own events.
 func (c *Controller) latestSpec(pg *cpov1.Postgresql) *cpov1.Postgresql {
 	if c.postgresqlInformer == nil {
 		return pg
 	}
 	obj, exists, err := c.postgresqlInformer.GetStore().GetByKey(util.NameFromMeta(pg.ObjectMeta).String())
-	if err != nil || !exists {
+	if err != nil {
 		return pg
 	}
 	current, ok := obj.(*cpov1.Postgresql)
-	if !ok || current.UID != pg.UID || current.Generation < pg.Generation || current.Error != "" || !c.hasOwnership(current) {
+	if !exists || !ok || current.UID != pg.UID {
+		// the informer may not have received the resource yet
+		current, err = c.KubeClient.PostgresqlsGetter.Postgresqls(pg.Namespace).Get(context.TODO(), pg.Name, metav1.GetOptions{})
+		if k8sutil.ResourceNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			c.logger.Warningf("could not check whether %q still exists: %v", util.NameFromMeta(pg.ObjectMeta), err)
+			return pg
+		}
+		if current.UID != pg.UID {
+			return nil
+		}
+	}
+	if current.Generation < pg.Generation || current.Error != "" || !c.hasOwnership(current) {
 		return pg
 	}
 	return current.Clone()

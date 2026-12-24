@@ -151,6 +151,39 @@ func TestPGUserPassword(t *testing.T) {
 	}
 }
 
+func TestEncryptorMatches(t *testing.T) {
+	user := spec.PgUser{Name: "u", Password: "secret"}
+	scram, md5 := NewEncryptor("scram-sha-256"), NewEncryptor("md5")
+	stored := scram.PGUserPassword(user)
+	other := spec.PgUser{Name: "u", Password: "other"}
+	for name, tt := range map[string]struct {
+		encryptor *Encryptor
+		user      spec.PgUser
+		stored    string
+		want      bool
+	}{
+		"same password":        {scram, user, stored, true},
+		"other iterations":     {scram, user, scramSHA256Verifier("secret", []byte("salt"), 10000), true},
+		"changed password":     {scram, other, stored, false},
+		"stored verifier":      {scram, spec.PgUser{Name: "u", Password: stored}, stored, true},
+		"another verifier":     {scram, spec.PgUser{Name: "u", Password: scram.PGUserPassword(user)}, stored, false},
+		"md5 to scram":         {scram, user, md5.PGUserPassword(user), false},
+		"scram to md5":         {md5, user, stored, false},
+		"md5":                  {md5, user, md5.PGUserPassword(user), true},
+		"changed md5":          {md5, other, md5.PGUserPassword(user), false},
+		"nothing stored":       {scram, user, "", false},
+		"no password":          {scram, spec.PgUser{Name: "u"}, "", true},
+		"incomplete verifier":  {scram, user, "SCRAM-SHA-256$4096:c2FsdA==", false},
+		"invalid iterations":   {scram, user, "SCRAM-SHA-256$0:c2FsdA==$a:b", false},
+		"excessive iterations": {scram, user, "SCRAM-SHA-256$2147483647:c2FsdA==$a:b", false},
+		"invalid salt":         {scram, user, "SCRAM-SHA-256$4096:%$a:b", false},
+	} {
+		if got := tt.encryptor.Matches(tt.user, tt.stored); got != tt.want {
+			t.Errorf("%s: got %v, want %v", name, got, tt.want)
+		}
+	}
+}
+
 func TestPrettyDiff(t *testing.T) {
 	for _, tt := range prettyDiffTest {
 		if actual := PrettyDiff(tt.inA, tt.inB); actual != tt.out {

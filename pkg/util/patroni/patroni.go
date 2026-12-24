@@ -36,6 +36,7 @@ type Interface interface {
 	Switchover(master *v1.Pod, candidate string) error
 	SetPostgresParameters(server *v1.Pod, options map[string]string) error
 	SetStandbyClusterParameters(server *v1.Pod, options map[string]interface{}) error
+	GetStandbyClusterParameters(server *v1.Pod) (map[string]interface{}, error)
 	GetMemberData(server *v1.Pod) (MemberData, error)
 	Restart(server *v1.Pod) error
 	GetConfig(server *v1.Pod) (cpov1.Patroni, map[string]string, error)
@@ -170,6 +171,27 @@ func (p *Patroni) SetPostgresParameters(server *v1.Pod, parameters map[string]st
 // SetStandbyClusterParameters sets StandbyCluster options via Patroni patch API call.
 func (p *Patroni) SetStandbyClusterParameters(server *v1.Pod, parameters map[string]interface{}) error {
 	return p.SetConfig(server, map[string]interface{}{"standby_cluster": parameters})
+}
+
+// GetStandbyClusterParameters returns the standby_cluster section of the Patroni configuration, nil if there is none.
+func (p *Patroni) GetStandbyClusterParameters(server *v1.Pod) (map[string]interface{}, error) {
+	apiURLString, err := apiURL(server)
+	if err != nil {
+		return nil, err
+	}
+	body, err := p.httpGet(apiURLString + configPath)
+	if err != nil {
+		return nil, err
+	}
+	var config map[string]interface{}
+	if err := json.Unmarshal([]byte(body), &config); err != nil {
+		return nil, err
+	}
+	if len(config) == 0 {
+		return nil, fmt.Errorf("the Patroni configuration is empty, the cluster is not initialized")
+	}
+	section, _ := config["standby_cluster"].(map[string]interface{})
+	return section, nil
 }
 
 // SetConfig sets Patroni options via Patroni patch API call.

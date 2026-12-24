@@ -1,12 +1,41 @@
 package teams
 
 import (
+	"slices"
+	"sync"
+
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
 	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util"
 )
 
 // PostgresTeamMap is the operator's internal representation of all PostgresTeam CRDs
 type PostgresTeamMap map[string]postgresTeamMembership
+
+// PostgresTeams holds the current PostgresTeamMap. The controller replaces it while the workers read it.
+type PostgresTeams struct {
+	mu    sync.RWMutex
+	teams *PostgresTeamMap
+}
+
+// Load replaces the map with the content of the PostgresTeam CRDs
+func (pt *PostgresTeams) Load(pgTeams *cpov1.PostgresTeamList) {
+	teams := &PostgresTeamMap{}
+	teams.Load(pgTeams)
+
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	pt.teams = teams
+}
+
+// Get returns the current map. It is shared and must not be changed.
+func (pt *PostgresTeams) Get() *PostgresTeamMap {
+	pt.mu.RLock()
+	defer pt.mu.RUnlock()
+	if pt.teams == nil {
+		return &PostgresTeamMap{}
+	}
+	return pt.teams
+}
 
 type postgresTeamMembership struct {
 	AdditionalSuperuserTeams []string
@@ -60,10 +89,11 @@ func (ptm *PostgresTeamMap) fetchAdditionalTeams(team string, superuserTeams boo
 
 	var teams []string
 
+	// a copy, as this function and its callers append to the list
 	if superuserTeams {
-		teams = (*ptm)[team].AdditionalSuperuserTeams
+		teams = slices.Clone((*ptm)[team].AdditionalSuperuserTeams)
 	} else {
-		teams = (*ptm)[team].AdditionalTeams
+		teams = slices.Clone((*ptm)[team].AdditionalTeams)
 	}
 	if transitive {
 		for _, additionalTeam := range teams {

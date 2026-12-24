@@ -178,6 +178,7 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) (err error) {
 
 	oldSpec := c.Postgresql
 	c.setSpec(newSpec)
+	c.noteStandbyChange(&oldSpec, newSpec)
 
 	// err is the named result: the status has to follow what is returned, not the last step that assigned a local error
 	defer func() {
@@ -262,10 +263,9 @@ func (c *Cluster) Sync(newSpec *cpov1.Postgresql) (err error) {
 	}
 
 	// add or remove standby_cluster section from Patroni config depending on changes in standby section
-	if !reflect.DeepEqual(oldSpec.Spec.StandbyCluster, newSpec.Spec.StandbyCluster) {
-		if err := c.syncStandbyClusterConfiguration(); err != nil {
-			return fmt.Errorf("could not sync StandbyCluster configuration: %v", err)
-		}
+	if err = c.syncStandbyClusterConfiguration(); err != nil {
+		err = fmt.Errorf("could not sync StandbyCluster configuration: %v", err)
+		syncErrors = append(syncErrors, err)
 	}
 
 	c.logger.Debug("syncing pod disruption budgets")
@@ -919,6 +919,11 @@ func (c *Cluster) checkAndSetGlobalPostgreSQLConfiguration(pod *v1.Pod, effectiv
 	if desiredPatroniConfig.SynchronousModeStrict != effectivePatroniConfig.SynchronousModeStrict {
 		configToSet["synchronous_mode_strict"] = desiredPatroniConfig.SynchronousModeStrict
 	}
+	// Patroni uses 1 if it is not set
+	effectiveNodeCount := max(effectivePatroniConfig.SynchronousNodeCount, 1)
+	if desiredPatroniConfig.SynchronousNodeCount > 0 && desiredPatroniConfig.SynchronousNodeCount != effectiveNodeCount {
+		configToSet["synchronous_node_count"] = desiredPatroniConfig.SynchronousNodeCount
+	}
 	if desiredPatroniConfig.TTL > 0 && desiredPatroniConfig.TTL != effectivePatroniConfig.TTL {
 		configToSet["ttl"] = desiredPatroniConfig.TTL
 	}
@@ -1019,61 +1024,116 @@ func (c *Cluster) checkAndSetGlobalPostgreSQLConfiguration(pod *v1.Pod, effectiv
 	return configPatched, requiresMasterRestart, nil
 }
 
-// syncStandbyClusterConfiguration checks whether standby cluster
-// parameters have changed and if necessary sets it via the Patroni API
+// noteStandbyChange remembers a changed standby section until Patroni has it: the new spec is stored before that.
+func (c *Cluster) noteStandbyChange(oldSpec, newSpec *cpov1.Postgresql) {
+	if !reflect.DeepEqual(oldSpec.Spec.StandbyCluster, newSpec.Spec.StandbyCluster) {
+		c.standbyChangePending = true
+	}
+}
+
+// syncStandbyClusterConfiguration compares the standby section with the configuration in Patroni. A change of the
+// section is applied via the Patroni API and repeated until it succeeds. Any other difference is only reported, because
+// it can be made on purpose with patronictl, and removing or adding the section promotes or demotes the cluster.
 func (c *Cluster) syncStandbyClusterConfiguration() error {
-	var (
-		err  error
-		pods []v1.Pod
-	)
-
-	standbyOptionsToSet := make(map[string]interface{})
-	if c.Spec.StandbyCluster != nil {
-		c.logger.Infof("turning %q into a standby cluster", c.Name)
-		standbyOptionsToSet["create_replica_methods"] = []string{"bootstrap_standby_with_wale", "basebackup_fast_xlog"}
-		standbyOptionsToSet["restore_command"] = "envdir \"/run/etc/wal-e.d/env-standby\" /scripts/restore_command.sh \"%f\" \"%p\""
-
-		if c.Spec.StandbyCluster.StandbyHost != "" {
-			standbyOptionsToSet["host"] = c.Spec.StandbyCluster.StandbyHost
-		} else {
-			standbyOptionsToSet["host"] = nil
+	if !c.standbyChangePending && c.multisiteEnabled() {
+		return nil // the sites decide which one is the standby
+	}
+	if c.getNumberOfInstances(&c.Spec) <= 0 {
+		if c.standbyChangePending {
+			c.logger.Warningf("the changed standby section is applied when the cluster has instances again")
 		}
-
-		if c.Spec.StandbyCluster.StandbyPort != "" {
-			standbyOptionsToSet["port"] = c.Spec.StandbyCluster.StandbyPort
-		} else {
-			standbyOptionsToSet["port"] = nil
-		}
-
-		if c.Spec.StandbyCluster.StandbyPrimarySlotName != "" {
-			standbyOptionsToSet["primary_slot_name"] = c.Spec.StandbyCluster.StandbyPrimarySlotName
-		} else {
-			standbyOptionsToSet["primary_slot_name"] = nil
-		}
-	} else {
-		c.logger.Infof("promoting standby cluster and detach from source")
-		standbyOptionsToSet = nil
+		return nil
 	}
 
-	if pods, err = c.listPods(); err != nil {
+	pods, err := c.listPodsOfType(TYPE_POSTGRESQL)
+	if err != nil {
+		if !c.standbyChangePending {
+			c.logger.Warningf("could not compare the standby section with Patroni: %v", err)
+			return nil
+		}
 		return err
 	}
-	if len(pods) == 0 {
-		return fmt.Errorf("could not call Patroni API: cluster has no pods")
-	}
+
 	// try all pods until the first one that is successful, as it doesn't matter which pod
 	// carries the request to change configuration through
-	for _, pod := range pods {
-		podName := util.NameFromMeta(pod.ObjectMeta)
-		c.logger.Infof("patching Postgres config via Patroni API on pod %s with following options: %s",
-			podName, standbyOptionsToSet)
-		if err = c.patroni.SetStandbyClusterParameters(&pod, standbyOptionsToSet); err == nil {
+	for i := range pods {
+		podName := util.NameFromMeta(pods[i].ObjectMeta)
+		effective, err := c.patroni.GetStandbyClusterParameters(&pods[i])
+		if err != nil {
+			c.logger.Warningf("could not get the standby configuration from pod %s: %v", podName, err)
+			continue
+		}
+		if sameStandbyConfiguration(c.Spec.StandbyCluster, effective) {
+			c.standbyChangePending = false
+			return nil
+		}
+		if !c.standbyChangePending {
+			c.logger.Warningf("the standby section of the manifest differs from standby_cluster in the Patroni configuration, "+
+				"which is not changed: standby in the manifest: %t, in Patroni: %t", c.Spec.StandbyCluster != nil, effective != nil)
+			return nil
+		}
+
+		options := standbyClusterOptions(c.Spec.StandbyCluster)
+		if options != nil {
+			c.logger.Infof("turning %q into a standby cluster", c.Name)
+		} else {
+			c.logger.Infof("promoting standby cluster and detach from source")
+		}
+		c.logger.Infof("patching Postgres config via Patroni API on pod %s with following options: %s", podName, options)
+		if err = c.patroni.SetStandbyClusterParameters(&pods[i], options); err == nil {
+			c.standbyChangePending = false
 			return nil
 		}
 		c.logger.Warningf("could not patch postgres parameters within pod %s: %v", podName, err)
 	}
-	return fmt.Errorf("could not reach Patroni API to set Postgres options: failed on every pod (%d total)",
-		len(pods))
+	if !c.standbyChangePending {
+		return nil
+	}
+	return fmt.Errorf("could not reach Patroni API to set Postgres options: failed on every pod (%d total)", len(pods))
+}
+
+// standbyClusterOptions returns the standby_cluster section for Patroni, nil removes it.
+func standbyClusterOptions(standby *cpov1.StandbyDescription) map[string]interface{} {
+	if standby == nil {
+		return nil
+	}
+	options := map[string]interface{}{
+		"create_replica_methods": []string{"bootstrap_standby_with_wale", "basebackup_fast_xlog"},
+		"restore_command":        "envdir \"/run/etc/wal-e.d/env-standby\" /scripts/restore_command.sh \"%f\" \"%p\"",
+	}
+	for name, value := range standbySource(standby) {
+		options[name] = nil
+		if value != "" {
+			options[name] = value
+		}
+	}
+	return options
+}
+
+func standbySource(standby *cpov1.StandbyDescription) map[string]string {
+	return map[string]string{
+		"host":              standby.StandbyHost,
+		"port":              standby.StandbyPort,
+		"primary_slot_name": standby.StandbyPrimarySlotName,
+	}
+}
+
+// sameStandbyConfiguration compares what the manifest defines. The commands are not compared: the bootstrap of the
+// image writes them in its own way.
+func sameStandbyConfiguration(standby *cpov1.StandbyDescription, effective map[string]interface{}) bool {
+	if standby == nil || effective == nil {
+		return standby == nil && effective == nil
+	}
+	for name, want := range standbySource(standby) {
+		got := ""
+		if value := effective[name]; value != nil {
+			got = fmt.Sprintf("%v", value) // the port can be a number
+		}
+		if got != want {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Cluster) syncSecrets() error {
@@ -1731,7 +1791,7 @@ func (c *Cluster) syncPgbackrestRepoHostConfig(spec *cpov1.PostgresSpec) error {
 		c.logger.Infof("Found existing pgbackrest repository")
 		if !repoNeeded {
 			c.logger.Infof("No pgbackrest repository host configured, deleting")
-			return c.deletePgbackrestRepoHostObjects(false)
+			return c.deletePgbackrestRepoHostObjects(c.keepVolumesOnDelete())
 		}
 	}
 

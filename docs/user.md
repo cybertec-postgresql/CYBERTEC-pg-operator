@@ -239,6 +239,15 @@ configuration:
       ...
 ```
 
+The other keys are optional. If the secret has no role, `defaultrolevalue` is
+used, and without both the user is created without a membership. In the same way
+`defaultuservalue` replaces a missing user name. `template: true` reads all
+numbered roles of a secret, e.g. `user1`, `user2` for `userkey: user`. `details`
+is the name of a key of the secret that describes the role in the YAML format of
+the [ConfigMap](#secret-plus-configmap) below (`inrole`, `user_flags`,
+`db_parameters`). The name and the password are still taken from `userkey` and
+`passwordkey`, and a role in `rolekey` is added to the ones of `inrole`.
+
 Note, only the CRD-based configuration allows for referencing multiple secrets.
 As of now, the ConfigMap is restricted to either one or the existing template
 option with `infrastructure_roles_secret_name`. Please, refer to the example
@@ -940,12 +949,17 @@ established between standby replica(s).
 One big advantage of standby clusters is that they can be promoted to a proper
 database cluster. This means it will stop replicating changes from the source,
 and start accept writes itself. This mechanism makes it possible to move
-databases from one place to another with minimal downtime. Currently, the
-operator does not support promoting a standby cluster. It has to be done
-manually using `patronictl edit-config` inside the postgres container of the
-standby leader pod. Remove the following lines from the YAML structure and the
-leader promotion happens immediately. Before doing so, make sure that the
-standby is not behind the source database.
+databases from one place to another with minimal downtime. Before doing so, make
+sure that the standby is not behind the source database.
+
+Remove the `standby` section from the postgres cluster manifest. The operator
+then removes `standby_cluster` from the Patroni configuration, which promotes
+the leader. If Patroni cannot be reached, the update is reported as failed and
+the change is repeated with the next sync.
+
+The promotion can also be done manually using `patronictl edit-config` inside
+the postgres container of the standby leader pod. Remove the following lines
+from the YAML structure and the leader promotion happens immediately.
 
 ```yaml
 standby_cluster:
@@ -956,16 +970,17 @@ standby_cluster:
      "%f" "%p"
 ```
 
-Finally, remove the `standby` section from the postgres cluster manifest.
+Finally, remove the `standby` section from the postgres cluster manifest. Until
+then the operator logs a warning about the difference, but it does not change
+the Patroni configuration.
 
 ### Turn a normal cluster into a standby
 
-There is no way to transform a non-standby cluster to a standby cluster through
-the operator. Adding the `standby` section to the manifest of a running
-Postgres cluster will have no effect. But, as explained in the previous
-paragraph it can be done manually through `patronictl edit-config`. This time,
-by adding the `standby_cluster` section to the Patroni configuration. However,
-the transformed standby cluster will not be doing any streaming. It will be in
+Adding the `standby` section to the manifest of a running Postgres cluster adds
+`standby_cluster` to its Patroni configuration, so do not add it to a cluster
+that has to stay writable. As explained in the previous paragraph the same can
+be done manually through `patronictl edit-config`. However, a cluster that was
+not created from the source will not be doing any streaming. It will be in
 standby mode and allow read-only transactions only.
 
 ## Sidecar Support

@@ -69,7 +69,6 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 		}
 		if !requested {
 			if c.RestoreCM == nil {
-				c.logger.Infof("Restore %s is already completed or no longer requested, nothing to do", currentRestoreId)
 				return nil
 			}
 			currentRestoreId = c.RestoreCM.Data["restore_id"]
@@ -115,6 +114,9 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 		Step 2: Run restore on pod-0 using init container. This is considered to be successful when the pod
 		becomes ready.
 	*/
+	if err := c.loadStatefulSet(); err != nil {
+		return err
+	}
 	pod0, err := c.getPod0()
 	if err != nil {
 		return fmt.Errorf("error getting primary pod during restore: %s", err)
@@ -153,6 +155,18 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 		Restore is assumed to have succeeded when the pod becomes ready.
 	*/
 
+	if spec.Spec.NumberOfInstances < 1 {
+		// No pod will be left to wait for, and the restored primary is confirmed
+		if err := c.finishRestore(currentRestoreId); err != nil {
+			return err
+		}
+		c.logger.Infof("stopping the restored cluster, it has no instances")
+		if err := c.setStatefulSetReplicaCount(0); err != nil {
+			return fmt.Errorf("stopping restored cluster: %w", err)
+		}
+		return nil
+	}
+
 	if !PointerEqualsValue(c.GetStatefulSet().Spec.Replicas, spec.Spec.NumberOfInstances) {
 		c.logger.Infof("scaling cluster back up to full size")
 		if err := c.setStatefulSetReplicaCount(int(spec.Spec.NumberOfInstances)); err != nil {
@@ -170,8 +184,21 @@ func (c *Cluster) processRestore(spec *cpov1.Postgresql) error {
 	return c.finishRestore(currentRestoreId)
 }
 
-// restoreStillRequested reads the current resource and reports whether it asks for the restore with this id and does not
-// have it recorded as completed.
+// loadStatefulSet reads the statefulset if it is not known, e.g. when its sync failed after a restart of the operator.
+func (c *Cluster) loadStatefulSet() error {
+	if c.Statefulset != nil {
+		return nil
+	}
+	sset, err := c.KubeClient.StatefulSets(c.Namespace).Get(context.TODO(), c.statefulSetName(), metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("could not get the statefulset: %w", err)
+	}
+	c.Statefulset = sset
+	return nil
+}
+
+// restoreStillRequested reads the current resource and reports whether it asks for the restore with this id, does not
+// have it recorded as completed and is not protected against restores.
 func (c *Cluster) restoreStillRequested(id string) (bool, error) {
 	current, err := c.KubeClient.PostgresqlsGetter.Postgresqls(c.Namespace).Get(context.TODO(), c.Name, metav1.GetOptions{})
 	if err != nil {
@@ -182,7 +209,17 @@ func (c *Cluster) restoreStillRequested(id string) (bool, error) {
 		c.Status.RestoreID = current.Status.RestoreID
 		c.specMu.Unlock()
 	}
-	return current.Spec.GetBackup().GetRestoreID() == id && current.Status.RestoreID != id, nil
+	backup := current.Spec.GetBackup()
+	if backup.GetRestoreID() != id || current.Status.RestoreID == id {
+		c.logger.Infof("Restore %s is already completed or no longer requested, nothing to do", id)
+		return false, nil
+	}
+	if backup.Pgbackrest.Configuration.Protection.Restore {
+		c.logger.Warningf("Restore %s is ignored: the cluster is protected by backup.pgbackrest.configuration.protection.restore. "+
+			"The request stays pending and starts when the protection is removed", id)
+		return false, nil
+	}
+	return true, nil
 }
 
 // restoreNeeded reports whether a restore has to be started or continued. A started restore is continued even if its id

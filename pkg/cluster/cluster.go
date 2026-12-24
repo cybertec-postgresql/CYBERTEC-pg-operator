@@ -64,7 +64,7 @@ const LogFieldName = "cluster.cpo.opensource.cybertec.at/name"
 type Config struct {
 	OpConfig                     config.Config
 	RestConfig                   *rest.Config
-	PgTeamMap                    *pgteams.PostgresTeamMap
+	PgTeamMap                    *pgteams.PostgresTeams
 	InfrastructureRoles          map[string]spec.PgUser // inherited from the controller
 	PodServiceAccount            *v1.ServiceAccount
 	PodServiceAccountRoleBinding *rbacv1.RoleBinding
@@ -112,6 +112,8 @@ type Cluster struct {
 	EBSVolumes          map[string]volumes.VolumeProperties
 	VolumeResizer       volumes.VolumeResizer
 	currentMajorVersion int
+
+	standbyChangePending bool // a changed standby section has not reached Patroni yet
 
 	multisiteClient         *clientv3.Client // etcd client for multisite quorum site
 	multisiteClientSettings string           // connection settings the client was created with
@@ -1056,6 +1058,7 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 
 	c.KubeClient.SetPostgresCRDStatus(c.clusterName(), cpov1.ClusterStatusUpdating)
 	c.setSpec(newSpec)
+	c.noteStandbyChange(oldSpec, newSpec)
 
 	defer func() {
 		if updateFailed {
@@ -1224,6 +1227,10 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 			if err := c.deletePgbackrestRepoHostConfig(); err != nil {
 				c.logger.Warningf("could not delete pgbackrest repo-host config: %v", err)
 			}
+			if err := c.syncPgbackrestJob(true); err != nil {
+				c.logger.Errorf("could not delete the pgbackrest cron jobs: %v", err)
+				updateFailed = true
+			}
 		}
 	}()
 
@@ -1281,9 +1288,10 @@ func (c *Cluster) Update(oldSpec, newSpec *cpov1.Postgresql) error {
 	}()
 
 	// add or remove standby_cluster section from Patroni config depending on changes in standby section
-	if !reflect.DeepEqual(oldSpec.Spec.StandbyCluster, newSpec.Spec.StandbyCluster) {
+	if c.standbyChangePending {
 		if err := c.syncStandbyClusterConfiguration(); err != nil {
-			return fmt.Errorf("could not set StandbyCluster configuration options: %v", err)
+			c.logger.Errorf("could not set StandbyCluster configuration options: %v", err)
+			updateFailed = true
 		}
 	}
 
@@ -1977,7 +1985,7 @@ func (c *Cluster) initHumanUsers() error {
 	superuserTeams := []string{}
 
 	if c.OpConfig.EnablePostgresTeamCRD && c.OpConfig.EnablePostgresTeamCRDSuperusers && c.Config.PgTeamMap != nil {
-		superuserTeams = c.Config.PgTeamMap.GetAdditionalSuperuserTeams(c.Spec.TeamID, true)
+		superuserTeams = c.Config.PgTeamMap.Get().GetAdditionalSuperuserTeams(c.Spec.TeamID, true)
 	}
 
 	for _, postgresSuperuserTeam := range c.OpConfig.PostgresSuperuserTeams {
@@ -1997,7 +2005,7 @@ func (c *Cluster) initHumanUsers() error {
 	}
 
 	if c.OpConfig.EnablePostgresTeamCRD && c.Config.PgTeamMap != nil {
-		additionalTeams := c.Config.PgTeamMap.GetAdditionalTeams(c.Spec.TeamID, true)
+		additionalTeams := c.Config.PgTeamMap.Get().GetAdditionalTeams(c.Spec.TeamID, true)
 		for _, additionalTeam := range additionalTeams {
 			if !(util.SliceContains(superuserTeams, additionalTeam)) {
 				err := c.initTeamMembers(additionalTeam, false)

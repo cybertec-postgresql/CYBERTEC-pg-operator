@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ const (
 	scramsha256prefix = "SCRAM-SHA-256"
 	saltlength        = 16
 	iterations        = 4096
+	maxIterations     = 1000000 // of a stored verifier that is checked, bounds the time it takes
 )
 
 var passwordChars = []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
@@ -102,14 +104,44 @@ func (e *Encryptor) PGUserPassword(user spec.PgUser) string {
 	return e.encrypt(user)
 }
 
+// Matches reports whether the stored password of the user is the encrypted form of the wanted one. A SCRAM verifier has a
+// random salt, so the password is checked with the salt and the iterations of the stored verifier.
+func (e *Encryptor) Matches(user spec.PgUser, stored string) bool {
+	wanted := e.PGUserPassword(user)
+	if wanted == stored {
+		return true
+	}
+	if wanted == user.Password || !strings.HasPrefix(wanted, scramsha256prefix) {
+		return false // encrypted already, empty or md5
+	}
+	// SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>
+	parts := strings.Split(stored, "$")
+	if len(parts) != 3 || parts[0] != scramsha256prefix {
+		return false
+	}
+	count, encodedSalt, _ := strings.Cut(parts[1], ":")
+	n, err := strconv.Atoi(count)
+	if err != nil || n < 1 || n > maxIterations {
+		return false
+	}
+	salt, err := base64.StdEncoding.DecodeString(encodedSalt)
+	if err != nil {
+		return false
+	}
+	return hmac.Equal([]byte(scramSHA256Verifier(user.Password, salt, n)), []byte(stored))
+}
+
 func (e *Encryptor) PGUserPasswordMD5(user spec.PgUser) string {
 	s := md5.Sum([]byte(user.Password + user.Name)) // #nosec, using md5 since PostgreSQL uses it for hashing passwords.
 	return md5prefix + hex.EncodeToString(s[:])
 }
 
 func (e *Encryptor) PGUserPasswordScramSHA256(user spec.PgUser) string {
-	salt := []byte(e.random(saltlength))
-	key := pbkdf2.Key([]byte(user.Password), salt, iterations, 32, sha256.New)
+	return scramSHA256Verifier(user.Password, []byte(e.random(saltlength)), iterations)
+}
+
+func scramSHA256Verifier(password string, salt []byte, iterations int) string {
+	key := pbkdf2.Key([]byte(password), salt, iterations, 32, sha256.New)
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("Server Key"))
 	serverKey := mac.Sum(nil)

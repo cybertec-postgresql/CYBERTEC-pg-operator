@@ -293,7 +293,7 @@ func (c *Cluster) getTeamMembers(teamID string) ([]string, error) {
 		c.logger.Debugf("fetching possible additional team members for team %q", teamID)
 		additionalMembers := []string{}
 
-		for team, membership := range *c.Config.PgTeamMap {
+		for team, membership := range *c.Config.PgTeamMap.Get() {
 			if team == teamID {
 				additionalMembers = membership.AdditionalMembers
 				c.logger.Debugf("found %d additional members for team %q", len(additionalMembers), teamID)

@@ -1,6 +1,28 @@
 package users
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/spec"
+	"github.com/cybertec-postgresql/cybertec-pg-operator/pkg/util"
+)
+
+func TestUnchangedPasswordIsNotSetAgain(t *testing.T) {
+	for _, encryption := range []string{"scram-sha-256", "md5"} {
+		strategy := DefaultUserSyncStrategy{PasswordEncryption: encryption}
+		user := spec.PgUser{Name: "u", Password: "secret"}
+		stored := spec.PgUser{Name: "u", Password: util.NewEncryptor(encryption).PGUserPassword(user)}
+		if reqs := strategy.ProduceSyncRequests(spec.PgUserMap{"u": stored}, spec.PgUserMap{"u": user}); len(reqs) != 0 {
+			t.Errorf("%s: unexpected requests %v", encryption, reqs)
+		}
+		user.Password = "changed"
+		reqs := strategy.ProduceSyncRequests(spec.PgUserMap{"u": stored}, spec.PgUserMap{"u": user})
+		if len(reqs) != 1 || reqs[0].Kind != spec.PGsyncUserAlter ||
+			!util.NewEncryptor(encryption).Matches(user, reqs[0].User.Password) {
+			t.Errorf("%s: the changed password is not set: %v", encryption, reqs)
+		}
+	}
+}
 
 func TestQuoteParameterValue(t *testing.T) {
 	for _, tt := range []struct{ name, value, want string }{

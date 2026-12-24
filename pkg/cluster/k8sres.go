@@ -3096,6 +3096,10 @@ func (c *Cluster) generateLogicalBackupPodEnvVars() []v1.EnvVar {
 			Value: c.OpConfig.ClusterNameLabel,
 		},
 		{
+			Name:  "POD_ROLE_LABEL",
+			Value: c.OpConfig.PodRoleLabel,
+		},
+		{
 			Name: "POD_NAMESPACE",
 			ValueFrom: &v1.EnvVarSource{
 				FieldRef: &v1.ObjectFieldSelector{
@@ -3313,15 +3317,18 @@ func (c *Cluster) generatePgbackrestConfigmap() (*v1.ConfigMap, error) {
 		repos := c.Postgresql.Spec.Backup.Pgbackrest.Repos
 
 		if len(repos) >= 1 {
+			// the options of the server are not bound to a repository, pgbackrest refuses to read them twice
+			if specHasPgbackrestPVCRepo(&c.Postgresql.Spec) {
+				config += "\ntls-server-address=*"
+				config += "\ntls-server-ca-file = /etc/pgbackrest/certs/pgbackrest.ca-roots"
+				config += "\ntls-server-cert-file = /etc/pgbackrest/certs/pgbackrest-client.crt"
+				config += "\ntls-server-key-file = /etc/pgbackrest/certs/pgbackrest-client.key"
+				config += "\ntls-server-auth = " + c.clientCommonName() + "=*"
+			}
 			for _, repo := range repos {
 				switch repo.Storage {
 				case "pvc":
 					c.logger.Debugf("DEBUG_OUTPUT %s %s", c.clusterName().Name, c.Namespace)
-					config += "\ntls-server-address=*"
-					config += "\ntls-server-ca-file = /etc/pgbackrest/certs/pgbackrest.ca-roots"
-					config += "\ntls-server-cert-file = /etc/pgbackrest/certs/pgbackrest-client.crt"
-					config += "\ntls-server-key-file = /etc/pgbackrest/certs/pgbackrest-client.key"
-					config += "\ntls-server-auth = " + c.clientCommonName() + "=*"
 					config += "\n" + repo.Name + "-host = " + c.clusterName().Name + "-pgbackrest-repo-host-0." + c.serviceName(ClusterPods) + "." + c.Namespace + ".svc." + c.OpConfig.ClusterDomain
 					config += "\n" + repo.Name + "-host-ca-file = /etc/pgbackrest/certs/pgbackrest.ca-roots"
 					config += "\n" + repo.Name + "-host-cert-file = /etc/pgbackrest/certs/pgbackrest-client.crt"

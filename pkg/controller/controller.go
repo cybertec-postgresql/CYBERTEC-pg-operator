@@ -37,7 +37,7 @@ import (
 type Controller struct {
 	config    spec.ControllerConfig
 	opConfig  *config.Config
-	pgTeamMap teams.PostgresTeamMap
+	pgTeamMap teams.PostgresTeams
 
 	logger     *logrus.Entry
 	KubeClient k8sutil.KubernetesClient
@@ -338,7 +338,6 @@ func (c *Controller) initController() {
 
 	c.initSharedInformers()
 
-	c.pgTeamMap = teams.PostgresTeamMap{}
 	if c.opConfig.EnablePostgresTeamCRD {
 		c.loadPostgresTeams()
 	}
@@ -391,6 +390,7 @@ func (c *Controller) initSharedInformers() {
 		c.postgresTeamInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 			AddFunc:    c.postgresTeamAdd,
 			UpdateFunc: c.postgresTeamUpdate,
+			DeleteFunc: c.postgresTeamDelete,
 		})
 	}
 

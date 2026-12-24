@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/tools/cache"
 
 	"github.com/cybertec-postgresql/cybertec-pg-operator/manifests"
 	cpov1 "github.com/cybertec-postgresql/cybertec-pg-operator/pkg/apis/cpo.opensource.cybertec.at/v1"
@@ -340,7 +342,9 @@ func (c *Controller) getInfrastructureRole(
 					case infraRole.PasswordKey:
 						t.Password = s
 					case infraRole.RoleKey:
-						t.MemberOf = append(t.MemberOf, s)
+						if s != "" {
+							t.MemberOf = append(t.MemberOf, s)
+						}
 					default:
 						c.logger.Warningf("unknown key %q", p)
 					}
@@ -361,15 +365,24 @@ func (c *Controller) getInfrastructureRole(
 	} else {
 		roleDescr := &spec.PgUser{Origin: spec.RoleOriginInfrastructure}
 
-		if details, exists := secretData[infraRole.Details]; exists {
-			if err := yaml.Unmarshal(details, &roleDescr); err != nil {
+		// the details describe the role like the values of the configmap: they contain neither name nor password
+		if infraRole.Details != "" {
+			details, exists := secretData[infraRole.Details]
+			if !exists {
+				c.logger.Warningf("infrastructure roles secret %q has no key %q with the details of the role", rolesSecret, infraRole.Details)
+			}
+			if err := yaml.Unmarshal(details, roleDescr); err != nil {
 				return nil, fmt.Errorf("could not decode yaml role: %v", err)
 			}
-		} else {
-			roleDescr.Name = util.Coalesce(string(secretData[infraRole.UserKey]), infraRole.DefaultUserValue)
-			roleDescr.Password = string(secretData[infraRole.PasswordKey])
-			roleDescr.MemberOf = append(roleDescr.MemberOf,
-				util.Coalesce(string(secretData[infraRole.RoleKey]), infraRole.DefaultRoleValue))
+		}
+		roleDescr.Name = util.Coalesce(string(secretData[infraRole.UserKey]), infraRole.DefaultUserValue)
+		roleDescr.Password = string(secretData[infraRole.PasswordKey])
+		memberOf := string(secretData[infraRole.RoleKey])
+		if memberOf == "" && len(roleDescr.MemberOf) == 0 {
+			memberOf = infraRole.DefaultRoleValue
+		}
+		if memberOf != "" && !slices.Contains(roleDescr.MemberOf, memberOf) {
+			roleDescr.MemberOf = append(roleDescr.MemberOf, memberOf)
 		}
 
 		if !roleDescr.Valid() {
@@ -434,7 +447,7 @@ func (c *Controller) loadPostgresTeams() {
 	}
 
 	c.pgTeamMap.Load(pgTeams)
-	c.logger.Debugf("Internal Postgres Team Cache: %#v", c.pgTeamMap)
+	c.logger.Debugf("Internal Postgres Team Cache: %#v", *c.pgTeamMap.Get())
 }
 
 func (c *Controller) postgresTeamAdd(obj interface{}) {
@@ -454,6 +467,16 @@ func (c *Controller) postgresTeamUpdate(prev, obj interface{}) {
 		return
 	}
 	c.logger.Debugf("PostgreTeam %q updated. Reloading postgres team CRDs and overwriting cached map", pgTeam.Name)
+	c.loadPostgresTeams()
+}
+
+func (c *Controller) postgresTeamDelete(obj interface{}) {
+	// the object may be a tombstone of a deletion that the watch missed, the teams are listed anyway
+	name, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
+	if err != nil {
+		c.logger.Warningf("could not get the name of the deleted PostgresTeam: %v", err)
+	}
+	c.logger.Debugf("PostgreTeam %q deleted. Reloading postgres team CRDs and overwriting cached map", name)
 	c.loadPostgresTeams()
 }
 

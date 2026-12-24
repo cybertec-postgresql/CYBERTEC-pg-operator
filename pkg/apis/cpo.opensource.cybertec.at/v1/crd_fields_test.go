@@ -15,11 +15,12 @@ import (
 
 var jsonUnmarshaler = reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()
 
-// the clone uses the type of the backup repositories, but not these fields
+// the clone uses the types of the backup, but not these fields
 var unusedFields = map[string]bool{
-	"spec.clone.pgbackrest.repo.name":     true,
-	"spec.clone.pgbackrest.repo.schedule": true,
-	"spec.clone.pgbackrest.repo.volume":   true,
+	"spec.clone.pgbackrest.repo.name":                true,
+	"spec.clone.pgbackrest.repo.schedule":            true,
+	"spec.clone.pgbackrest.repo.volume":              true,
+	"spec.clone.pgbackrest.configuration.protection": true,
 }
 
 // missingFields returns the paths of all fields of the type that the schema does not know

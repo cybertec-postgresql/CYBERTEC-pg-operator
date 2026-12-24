@@ -56,16 +56,11 @@ func (strategy DefaultUserSyncStrategy) ProduceSyncRequests(dbUsers spec.PgUserM
 			}
 		} else {
 			r := spec.PgSyncUserRequest{}
-			// newMD5Password := util.NewEncryptor(strategy.PasswordEncryption).PGUserPassword(newUser)
-			newSCRAM256Password := util.NewEncryptor(strategy.PasswordEncryption).PGUserPassword(newUser)
+			encryptor := util.NewEncryptor(strategy.PasswordEncryption)
 
 			// do not compare for roles coming from docker image
-			// if dbUser.Password != newMD5Password {
-			// 	r.User.Password = newMD5Password
-			// 	r.Kind = spec.PGsyncUserAlter
-			// }
-			if dbUser.Password != newSCRAM256Password {
-				r.User.Password = newSCRAM256Password
+			if !encryptor.Matches(newUser, dbUser.Password) {
+				r.User.Password = encryptor.PGUserPassword(newUser)
 				r.Kind = spec.PGsyncUserAlter
 			}
 			if addNewRoles, equal := util.SubstractStringSlices(newUser.MemberOf, dbUser.MemberOf); !equal {

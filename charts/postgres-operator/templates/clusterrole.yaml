@@ -139,7 +139,7 @@ rules:
   - delete
   - get
   - list
-{{- if toString .Values.configKubernetes.storage_resize_mode | eq "pvc" }}
+{{- if has (toString .Values.configKubernetes.storage_resize_mode) (list "pvc" "mixed") }}
   - patch
   - update
 {{- end }}

@@ -337,7 +337,9 @@ configuration they are grouped under the `kubernetes` key.
   matter what `persistent_volume_claim_retention_policy` says: that policy only
   configures the statefulset. Set this option to `false` to keep the claims. The
   secrets of the cluster (passwords, TDE key) are then kept as well, because the
-  data cannot be used without them. Kubernetes still deletes the claims if
+  data cannot be used without them. The option also applies to the claims of the
+  repository host when the last pgBackRest repository with `storage: pvc` is
+  removed from the manifest of a cluster. Kubernetes still deletes the claims if
   `when_deleted` of the retention policy is `delete`. Default is true.
 
 * **enable_cross_namespace_secret**
@@ -386,7 +388,9 @@ configuration they are grouped under the `kubernetes` key.
 * **infrastructure_roles_secrets**
   array of infrastructure role definitions which reference existing secrets
   and specify the key names from which user name, password and role membership
-  are extracted. For the ConfigMap this has to be a string which allows
+  are extracted. A definition consists of `secretname`, `userkey`,
+  `passwordkey`, `rolekey`, `defaultuservalue`, `defaultrolevalue`, `details`
+  and `template`, see the [user docs](../user.md#infrastructure-roles). For the ConfigMap this has to be a string which allows
   referencing only one infrastructure roles secret. The default is empty.
 
 * **inherited_annotations**

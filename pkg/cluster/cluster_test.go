@@ -35,51 +35,63 @@ const (
 var logger = logrus.New().WithField("test", "cluster")
 var eventRecorder = record.NewFakeRecorder(1)
 
-var cl = New(
-	Config{
-		OpConfig: config.Config{
-			PodManagementPolicy: "ordered_ready",
-			ProtectedRoles:      []string{adminUserName, "cron_admin", "part_man"},
-			Auth: config.Auth{
-				SuperUsername:        superUserName,
-				ReplicationUsername:  replicationUserName,
-				AdditionalOwnerRoles: []string{"cron_admin", "part_man"},
-			},
-			Resources: config.Resources{
-				DownscalerAnnotations: []string{"downscaler/*"},
-			},
-			ConnectionPooler: config.ConnectionPooler{
-				User: poolerUserName,
+var cl = newTestCluster()
+
+func newTestCluster() *Cluster {
+	return New(
+		Config{
+			OpConfig: config.Config{
+				PodManagementPolicy: "ordered_ready",
+				ProtectedRoles:      []string{adminUserName, "cron_admin", "part_man"},
+				Auth: config.Auth{
+					SuperUsername:        superUserName,
+					ReplicationUsername:  replicationUserName,
+					AdditionalOwnerRoles: []string{"cron_admin", "part_man"},
+				},
+				Resources: config.Resources{
+					DownscalerAnnotations: []string{"downscaler/*"},
+				},
+				ConnectionPooler: config.ConnectionPooler{
+					User: poolerUserName,
+				},
 			},
 		},
-	},
-	k8sutil.NewMockKubernetesClient(),
-	cpov1.Postgresql{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "acid-test",
-			Namespace:   "test",
-			Annotations: map[string]string{"downscaler/downtime_replicas": "0"},
-		},
-		Spec: cpov1.PostgresSpec{
-			EnableConnectionPooler: util.True(),
-			Streams: []cpov1.Stream{
-				cpov1.Stream{
-					ApplicationId: "test-app",
-					Database:      "test_db",
-					Tables: map[string]cpov1.StreamTable{
-						"test_table": cpov1.StreamTable{
-							EventType: "test-app.test",
+		k8sutil.NewMockKubernetesClient(),
+		cpov1.Postgresql{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "acid-test",
+				Namespace:   "test",
+				Annotations: map[string]string{"downscaler/downtime_replicas": "0"},
+			},
+			Spec: cpov1.PostgresSpec{
+				EnableConnectionPooler: util.True(),
+				Streams: []cpov1.Stream{
+					cpov1.Stream{
+						ApplicationId: "test-app",
+						Database:      "test_db",
+						Tables: map[string]cpov1.StreamTable{
+							"test_table": cpov1.StreamTable{
+								EventType: "test-app.test",
+							},
 						},
 					},
 				},
 			},
 		},
-	},
-	logger,
-	eventRecorder,
-)
+		logger,
+		eventRecorder,
+	)
+}
+
+// freshTestCluster gives the test a cluster of its own: what other tests changed must not matter, whatever their order.
+func freshTestCluster(t *testing.T) {
+	t.Helper()
+	cl = newTestCluster()
+	t.Cleanup(func() { cl = newTestCluster() })
+}
 
 func TestStatefulSetAnnotations(t *testing.T) {
+	freshTestCluster(t)
 	spec := cpov1.PostgresSpec{
 		TeamID: "myapp", NumberOfInstances: 1,
 		Resources: &cpov1.Resources{
@@ -103,6 +115,7 @@ func TestStatefulSetAnnotations(t *testing.T) {
 }
 
 func TestStatefulSetUpdateWithEnv(t *testing.T) {
+	freshTestCluster(t)
 	oldSpec := &cpov1.PostgresSpec{
 		TeamID: "myapp", NumberOfInstances: 1,
 		Resources: &cpov1.Resources{
@@ -145,6 +158,7 @@ func TestStatefulSetUpdateWithEnv(t *testing.T) {
 }
 
 func TestInitRobotUsers(t *testing.T) {
+	freshTestCluster(t)
 	tests := []struct {
 		testCase      string
 		manifestUsers map[string]cpov1.UserFlags
@@ -231,6 +245,7 @@ func TestInitRobotUsers(t *testing.T) {
 }
 
 func TestInitAdditionalOwnerRoles(t *testing.T) {
+	freshTestCluster(t)
 	manifestUsers := map[string]cpov1.UserFlags{"foo_owner": {}, "bar_owner": {}, "app_user": {}}
 	expectedUsers := map[string]spec.PgUser{
 		"foo_owner": {Origin: spec.RoleOriginManifest, Name: "foo_owner", Namespace: cl.Namespace, Password: "f123", Flags: []string{"LOGIN"}, IsDbOwner: true, MemberOf: []string{"cron_admin", "part_man"}},
@@ -287,6 +302,7 @@ func (m *mockTeamsAPIClient) setMembers(members []string) {
 
 // Test adding a member of a product team owning a particular DB cluster
 func TestInitHumanUsers(t *testing.T) {
+	freshTestCluster(t)
 	var mockTeamsAPI mockTeamsAPIClient
 	cl.oauthTokenGetter = &mockOAuthTokenGetter{}
 	cl.teamsAPIClient = &mockTeamsAPI
@@ -377,6 +393,7 @@ func (m *mockTeamsAPIClientMultipleTeams) TeamInfo(teamID, token string) (tm *te
 
 // Test adding members of maintenance teams that get superuser rights for all PG databases
 func TestInitHumanUsersWithSuperuserTeams(t *testing.T) {
+	freshTestCluster(t)
 	var mockTeamsAPI mockTeamsAPIClientMultipleTeams
 	cl.oauthTokenGetter = &mockOAuthTokenGetter{}
 	cl.teamsAPIClient = &mockTeamsAPI
@@ -502,6 +519,7 @@ func TestInitHumanUsersWithSuperuserTeams(t *testing.T) {
 }
 
 func TestPodAnnotations(t *testing.T) {
+	freshTestCluster(t)
 	tests := []struct {
 		subTest  string
 		operator map[string]string
@@ -561,6 +579,7 @@ func TestPodAnnotations(t *testing.T) {
 }
 
 func TestServiceAnnotations(t *testing.T) {
+	freshTestCluster(t)
 	enabled := true
 	disabled := false
 	tests := []struct {
@@ -944,6 +963,7 @@ func TestServiceAnnotations(t *testing.T) {
 }
 
 func TestInitSystemUsers(t *testing.T) {
+	freshTestCluster(t)
 	// reset system users, pooler, monitoring and stream section
 	cl.systemUsers = make(map[string]spec.PgUser)
 	cl.Spec.EnableConnectionPooler = boolToPointer(false)
@@ -1030,6 +1050,7 @@ func TestInitSystemUsers(t *testing.T) {
 }
 
 func TestPreparedDatabases(t *testing.T) {
+	freshTestCluster(t)
 	cl.Spec.PreparedDatabases = map[string]cpov1.PreparedDatabase{}
 	cl.initPreparedDatabaseRoles()
 

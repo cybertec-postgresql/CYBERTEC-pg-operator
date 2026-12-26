@@ -212,7 +212,7 @@ func TestGenerateFabricEventStream(t *testing.T) {
 					PodRoleLabel:         "member.cpo.opensource.cybertec.at/role",
 				},
 			},
-		}, client, pg, logger, eventRecorder)
+		}, client, *pg.DeepCopy(), logger, eventRecorder)
 
 	cluster.Name = clusterName
 	cluster.Namespace = namespace
@@ -348,6 +348,7 @@ func TestSameStreams(t *testing.T) {
 }
 
 func TestUpdateFabricEventStream(t *testing.T) {
+	pg := *pg.DeepCopy() // changed below
 	client, _ := newFakeK8sStreamClient()
 
 	var cluster = New(
@@ -364,7 +365,7 @@ func TestUpdateFabricEventStream(t *testing.T) {
 					PodRoleLabel:         "member.cpo.opensource.cybertec.at/role",
 				},
 			},
-		}, client, pg, logger, eventRecorder)
+		}, client, *pg.DeepCopy(), logger, eventRecorder)
 
 	_, err := cluster.KubeClient.Postgresqls(namespace).Create(
 		context.TODO(), &pg, metav1.CreateOptions{})
